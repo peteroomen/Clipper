@@ -23,6 +23,7 @@ const executablePath = findChromium();
 // offline-audio test against it. Headless Chromium only.
 export default defineConfig({
   testDir: './tests',
+  testIgnore: '**/unit/**',
   timeout: 60_000,
   fullyParallel: false,
   workers: 1,

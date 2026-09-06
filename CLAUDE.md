@@ -41,6 +41,8 @@ This file is read by Claude Code at the start of every session. It captures conv
 
 ## Current State
 
+- **2026-09-06 audit PR 1/4:** synchronous rig commits prevent batched assistant edits from overwriting one another; startup and assistant amp/cab routing use shared registries, including Champ volume and Tweed 1×8. See `docs/work/2026-09-06-audit-rig-consistency.md` and docs §76.
+
 > **Update this section at the end of every session.**
 
 - **In flight (2026-08-25): the "Decade" TEN-BAND GRAPHIC EQ — M13.6, the board's FIRST EQ and the FIRST PEDAL WITH MORE THAN THREE CONTROLS** (docs **§72**, no ADR, `docs/work/2026-08-23-mxr-10-band-eq.md`, branch `claude/roadmap-priorities-kok3vx`). Pedal type `eq`, slot **14** (`PEDAL_TYPE_COUNT` → 15), SILVER accent, wordmark "Decade", `EQ Nº1 · TEN BAND`. Wired end to end (core, C ABI `eq_*`, worklet, web face + a new `Fader` widget + tokens + assistant + an `eq worklet` spec, native engine + APVTS + `PedalCard`, and its own case in `identical_core_test`). **ALL FIVE GOLDENS UNCHANGED, nothing blessed** (0 files changed under `core/tests/goldens/`). Core ctest **38 → 40 entries, 40/40**; repo XFAIL ledgers **6 → 7**. Native **3/3**; Playwright **86**; node 15/10/12; electron 20; WASM artifact rebuilt (**109** hashed inputs, was 107).

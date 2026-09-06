@@ -16597,3 +16597,10 @@ but reverting the default to 0.20 also turns it red (P2). Both restore green.
   may be its own version of this defect in the opposite direction.
 - The `rust-5f1` netlist now has **three** recorded errors. Nothing else from it should
   be trusted without an independent check.
+
+
+## 76. September audit — rig consistency
+
+Startup now sends every AMP_PARAM_ID entry, including Champ volume (17), and routes every builtin cabinet, including Tweed 1×8 (3). The old startup left the Champ at core volume 0.50 instead of saved 0.10 (16 dB louder on the audit stimulus).
+
+Rig commands synchronously publish their resulting immutable state to the current ref before requesting a React render. Consecutive tools see prior changes even when React batches the entire turn. Unsupported amp/cab selections return errors and successful receipts check accepted state. Schemas use AVAILABLE_AMP_TYPES/AVAILABLE_CABS. The actual controller and startup paths run in `npm run test:unit` (web), now included in CI. No core DSP changed.

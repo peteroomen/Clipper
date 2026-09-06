@@ -8,7 +8,7 @@
 //   set_engaged {unit: pedal|amp, engaged: bool}
 //   set_switch  {name: bright|cab, on: bool}
 
-import type { RigState } from '../rig';
+import { AVAILABLE_AMP_TYPES, AVAILABLE_CABS, type AmpType, type CabChoice, type RigState } from '../rig';
 import type { TunerReading } from '../tuner';
 
 export type Unit = 'pedal' | 'amp' | 'input';
@@ -34,7 +34,7 @@ export interface RigController {
   // Cab expansion: switch between the BUILT-IN cabs
   // ('clean212' | 'brit412' | 'orange412').
   // Never selects 'custom' (that needs a user file upload).
-  setCab: (cab: 'clean212' | 'brit412' | 'orange412') => void;
+  setCab: (cab: Exclude<CabChoice, 'custom'>) => void;
   // M9.4/M10.1/v1.1: swap the amp voice ('clean120' | 'jcm800' | 'twin' | 'ac30').
   setAmp: (
     type: 'clean120' | 'jcm800' | 'twin' | 'ac30' | 'orange' | 'rockerverb' | 'mesa' | 'champ'
@@ -231,7 +231,7 @@ export const TOOLS = [
     input_schema: {
       type: 'object',
       properties: {
-        cab: { type: 'string', enum: ['clean212', 'brit412', 'orange412'] },
+        cab: { type: 'string', enum: AVAILABLE_CABS },
       },
       required: ['cab'],
       additionalProperties: false,
@@ -331,16 +331,7 @@ export const TOOLS = [
       properties: {
         type: {
           type: 'string',
-          enum: [
-            'clean120',
-            'jcm800',
-            'twin',
-            'ac30',
-            'orange',
-            'rockerverb',
-            'mesa',
-            'champ',
-          ],
+          enum: AVAILABLE_AMP_TYPES,
         },
       },
       required: ['type'],
@@ -765,14 +756,18 @@ export function executeTool(
   }
 
   if (name === 'set_cab') {
-    const cab =
-      input.cab === 'brit412' ? 'brit412'
-      : input.cab === 'orange412' ? 'orange412'
-      : 'clean212';
+    const cab = input.cab as Exclude<CabChoice, 'custom'>;
+    if (!AVAILABLE_CABS.includes(cab)) {
+      return { content: JSON.stringify({ error: 'Unsupported cabinet' }), chip: '? cabinet' };
+    }
     controller.setCab(cab);
+    if (controller.getRig().amp.cabModel !== cab) {
+      return { content: JSON.stringify({ error: 'Cabinet change was not accepted' }), chip: '? cabinet' };
+    }
     const cabName =
       cab === 'brit412' ? 'Brit 4×12'
       : cab === 'orange412' ? 'Orange 4×12'
+      : cab === 'tweed8' ? 'Tweed 1×8'
       : 'Clean 2×12';
     return {
       content: JSON.stringify({ applied: { cab } }),
@@ -781,16 +776,14 @@ export function executeTool(
   }
 
   if (name === 'set_amp') {
-    const type =
-      input.type === 'jcm800' ? 'jcm800'
-      : input.type === 'twin' ? 'twin'
-      : input.type === 'ac30' ? 'ac30'
-      : input.type === 'orange' ? 'orange'
-      : input.type === 'rockerverb' ? 'rockerverb'
-      : input.type === 'mesa' ? 'mesa'
-      : input.type === 'champ' ? 'champ'
-      : 'clean120';
+    const type = input.type as AmpType;
+    if (!AVAILABLE_AMP_TYPES.includes(type)) {
+      return { content: JSON.stringify({ error: 'Unsupported amp' }), chip: '? amp' };
+    }
     controller.setAmp(type);
+    if (controller.getRig().amp.type !== type) {
+      return { content: JSON.stringify({ error: 'Amp change was not accepted' }), chip: '? amp' };
+    }
     const chipName =
       type === 'jcm800' ? 'JCM800'
       : type === 'twin' ? 'Twin Sixty-Five'
