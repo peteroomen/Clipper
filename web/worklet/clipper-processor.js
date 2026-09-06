@@ -219,6 +219,7 @@ class ClipperProcessor extends AudioWorkletProcessor {
     // mirror CabBuiltin in clipper_c_api.cpp: 0 = Clean 2x12, 1 = Brit 4x12,
     // 2 = Orange 4x12 (M10.3).
     this._pendingCab = null;
+    this._retiredPedals = new Map();
     // M9.4/M10.1/v1.1/M10.3: a pending amp-model swap (0 = Clean 120, 1 = JCM800,
     // 2 = Twin, 3 = AC30, 4 = Orange OR120), applied at the SAME declick fade-out
     // zero, so switching
@@ -259,6 +260,10 @@ class ClipperProcessor extends AudioWorkletProcessor {
       .then((mod) => {
         this._module = mod;
         this._amp = mod._amp_create(sr);
+        mod._amp_reserve_cab_upload(this._amp);
+        // 128 partitions × 256 complex double bins, bounded at startup.
+        this._cabRePtr = mod._malloc(128 * 256 * 8);
+        this._cabImPtr = mod._malloc(128 * 256 * 8);
         this._inPtr = mod._malloc(RENDER_QUANTUM * 4);
         this._pbufA = mod._malloc(RENDER_QUANTUM * 4);
         this._pbufB = mod._malloc(RENDER_QUANTUM * 4);
@@ -371,8 +376,10 @@ class ClipperProcessor extends AudioWorkletProcessor {
     // anything else = RAT.
     const t = type === 'sd1' ? 'sd1' : type === 'ts' ? 'ts' : type === 'muff' ? 'muff' : type === 'gold' ? 'gold' : type === 'comp' ? 'comp' : type === 'opto' ? 'opto' : type === 'vibe' ? 'vibe' : type === 'gate' ? 'gate' : type === 'phaser' ? 'phaser' : type === 'wah' ? 'wah' : type === 'chorus' ? 'chorus' : type === 'delay' ? 'delay' : type === 'drop' ? 'drop' : type === 'eq' ? 'eq' : 'rat';
     const P = t === 'sd1' ? '_sd' : t === 'ts' ? '_ts' : t === 'muff' ? '_muff' : t === 'gold' ? '_gold' : t === 'comp' ? '_comp' : t === 'opto' ? '_opto' : t === 'vibe' ? '_vibe' : t === 'gate' ? '_gate' : t === 'phaser' ? '_phaser' : t === 'wah' ? '_wah' : t === 'chorus' ? '_chorus' : t === 'delay' ? '_delay' : t === 'drop' ? '_drop' : t === 'eq' ? '_eq' : '_rat';
-    const handle = mod[P + '_create'](this._sr);
-    mod[P + '_set_oversampling'](handle, this._oversampling | 0);
+    const cached = this._retiredPedals.get(t)?.pop();
+    const handle = cached ? cached.handle : mod[P + '_create'](this._sr);
+    if (!cached || cached.factor !== (this._oversampling | 0))
+      mod[P + '_set_oversampling'](handle, this._oversampling | 0);
     if (params) {
       // Slot 0/1/2 are pedal-agnostic; for a phaser slot 0 = SPEED, 1/2 unused;
       // for a wah they are POSITION / SENSITIVITY / VOICE; for the CE-1 chorus
@@ -380,7 +387,8 @@ class ClipperProcessor extends AudioWorkletProcessor {
       // for the M13.6 ten-band EQ slot 0 = GAIN and slot 2 = VOLUME.
       this._applyPedalParams(P, handle, params);
     }
-    return { id, type: t, handle, engaged: !!engaged };
+    if (cached) mod[P + '_reset'](handle);
+    return { id, type: t, handle, engaged: !!engaged, factor: this._oversampling | 0 };
   }
 
   // C-ABI export prefix for a node's type
@@ -393,7 +401,12 @@ class ClipperProcessor extends AudioWorkletProcessor {
 
   _destroyPedal(node) {
     if (!node || !node.handle) return;
-    this._module[this._prefix(node) + '_destroy'](node.handle);
+    // Keep a high-water pool until the AudioContext is closed. Repeated remove /
+    // re-add reuses and resets the same WASM allocation; no free at the fade zero.
+    // Pool size is the historical maximum concurrent count of each pedal type.
+    let pool = this._retiredPedals.get(node.type);
+    if (!pool) { pool = []; this._retiredPedals.set(node.type, pool); }
+    pool.push(node);
   }
 
   // Per-node ABI routing by C-ABI prefix (sd_*/ts_*/phaser_*/wah_*/rat_*). Keeps the
@@ -402,6 +415,7 @@ class ClipperProcessor extends AudioWorkletProcessor {
     this._module[this._prefix(node) + '_set_param'](node.handle, id, value);
   }
   _pedalSetOversampling(node, factor) {
+    node.factor = factor | 0;
     this._module[this._prefix(node) + '_set_oversampling'](node.handle, factor);
   }
   _pedalLatency(node) {
@@ -569,7 +583,9 @@ class ClipperProcessor extends AudioWorkletProcessor {
   // handler on 2026-07-25; what is left is an integer flip in the C ABI. See the
   // banner above amp_prepare_cab_builtin in core/src/clipper_c_api.cpp and ADR 003.
   //
-  // Still not strictly RT-clean: _destroyPedal() frees a WASM handle (bounded,
+  // Removed handles are pooled until context shutdown; fresh type creation and
+  // oversampling changes still require render-thread preparation (follow-up).
+  // Historical note: _destroyPedal() used to free a WASM handle (bounded,
   // microseconds) and _postLatency() posts a message. Both are ledgered follow-ups.
   _commitPending() {
     if (!this._hasPendingEdit()) return;
@@ -641,45 +657,21 @@ class ClipperProcessor extends AudioWorkletProcessor {
       // is still fading (see there), so both edits ride the one fade to its zero.
       this._pending = this._prepareChain(data.pedals || []);
       this._stageEdit();
-    } else if (data.type === 'cab') {
-      // Cab change, click-free AND dropout-free (2026-07-24 audit finding 2).
-      //
-      // ALL the expensive work happens RIGHT HERE: synthesising or copying the IR,
-      // peak-normalizing it, and running CabConvolver::prepare on both sides of the
-      // C ABI's spare convolver pair (FFT plan + one spectrum per partition). That
-      // was measured at 11.4 ms for a built-in and 45.7 ms for a 4096-tap upload —
-      // 427 % and 1714 % of the 2.667 ms render deadline. It used to run from inside
-      // process()'s per-sample loop, dropping up to 17 consecutive render quanta.
-      //
-      // BE PRECISE ABOUT WHAT THIS BUYS. AudioWorkletProcessor.port.onmessage runs
-      // on the audio RENDERING thread, so this is NOT "off the audio thread". What
-      // it does is move the work BETWEEN render quanta instead of mid-block: a
-      // guaranteed multi-quantum stall becomes at worst one late quantum, at the
-      // instant of a deliberate user action, with process() itself now allocation-
-      // free. Getting the partitioned spectra computed on the MAIN thread and copied
-      // in is the fully correct fix and is a bigger change — ledgered, not done.
-      //
-      // Only the O(1) index flip is deferred to the fade zero, in _commitPending.
-      let prepared = 0;
-      if (data.custom && data.custom.length) {
-        const arr = data.custom; // transferred Float32Array (mono, engine-rate)
-        const len = arr.length | 0;
-        const irPtr = mod._malloc(len * 4);
-        // Re-fetch HEAPF32: the _malloc above can have grown (and detached) it.
-        mod.HEAPF32.set(arr, irPtr >> 2);
-        prepared = mod._amp_prepare_cab_custom(this._amp, irPtr, len);
-        mod._free(irPtr); // the core copied the samples in
-      } else {
-        prepared = mod._amp_prepare_cab_builtin(this._amp, (data.builtin | 0) || 0);
-      }
-      // Never stage a commit the prepare did not back: flipping to an unprepared
-      // pair would splice in the previous IR plus its stale convolution tail.
-      if (prepared) {
+    } else if (data.type === 'cabPrepared') {
+      const { re, im, partitions } = data;
+      if (!(re instanceof Float64Array) || !(im instanceof Float64Array) ||
+          !Number.isInteger(partitions) || partitions < 1 || partitions > 128 ||
+          re.length !== partitions * 256 || im.length !== re.length) return;
+      mod.HEAPF64.set(re, this._cabRePtr >> 3);
+      mod.HEAPF64.set(im, this._cabImPtr >> 3);
+      if (mod._amp_install_cab_spectra(this._amp, this._cabRePtr, this._cabImPtr, partitions)) {
         this._pendingCab = { ready: true };
         this._stageEdit();
-      } else {
-        this._postLatency(); // keep the tests' delivery barrier honest
       }
+    } else if (data.type === 'cab') {
+      // Legacy raw requests must be prepared by a main-thread client/Worker.
+      // Never fall back to FFT synthesis on the audio rendering thread.
+      this.port.postMessage({ type: 'error', message: 'Cabinet requires prepared spectra.' });
     } else if (data.type === 'ampModel') {
       // M9.4/M10.1: swap the amp voice (0 = Clean 120, 1 = JCM800, 2 = Twin) click-
       // free — staged here and applied at the declick fade-out zero, like a cab swap.

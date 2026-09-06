@@ -41,6 +41,7 @@
 #include "clipper/dsp/TriodeStage.h"
 
 #include <vector>
+#include "clipper/dsp/OnePoleSmoother.h"
 
 namespace clipper::dsp {
 
@@ -104,6 +105,8 @@ private:
     double b1_ = 305.0;
     double rail1a_ = 0.0, rail1b_ = 0.0;
     double volumeKnob_ = 0.5, wiper_ = 0.0;
+    OnePoleSmootherD volumeSm_;
+    bool primed_ = false;
     std::vector<float> scratch_;
 };
 

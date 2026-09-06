@@ -41,6 +41,8 @@ This file is read by Claude Code at the start of every session. It captures conv
 
 ## Current State
 
+- **2026-09-06 audit PR 2/4:** Worker cabinet compiler with exact output-equivalent, allocation-free spectrum installation; pooled pedal retirement; abortable audio lifecycle; explicit assistant stream failure/cancel/timeout; Champ volume smoothing; native prepared scratch and 60 s tail. See `docs/work/2026-09-06-audit-audio-reliability.md`, docs §77.
+
 - **2026-09-06 audit PR 1/4:** synchronous rig commits prevent batched assistant edits from overwriting one another; startup and assistant amp/cab routing use shared registries, including Champ volume and Tweed 1×8. See `docs/work/2026-09-06-audit-rig-consistency.md` and docs §76.
 
 > **Update this section at the end of every session.**

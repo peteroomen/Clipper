@@ -30,6 +30,8 @@ export function Chat({ controller, guitar, onGuitarChange }: ChatProps) {
   const [items, setItems] = useState<Item[]>([{ id: 0, kind: 'ai', text: GREETING }]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const requestRef = useRef<AbortController | null>(null);
+  useEffect(() => () => requestRef.current?.abort(), []);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   // The API conversation history (content blocks preserved). Kept in a ref so
@@ -94,7 +96,9 @@ export function Chat({ controller, guitar, onGuitarChange }: ChatProps) {
   async function handleSend(e?: FormEvent) {
     e?.preventDefault();
     const text = input.trim();
-    if (!text || busy) return;
+    if (!text || requestRef.current) return;
+    const request = new AbortController();
+    requestRef.current = request;
     void checkHealth();
     setInput('');
     setBusy(true);
@@ -120,6 +124,7 @@ export function Chat({ controller, guitar, onGuitarChange }: ChatProps) {
 
     try {
       await runAssistant(controller, buildSystem(), TOOLS, historyRef.current, {
+        signal: request.signal,
         onTextDelta: appendTextDelta,
         onToolChips: (chips) => {
           streamIdRef.current = null; // text after tools starts a fresh bubble
@@ -133,6 +138,7 @@ export function Chat({ controller, guitar, onGuitarChange }: ChatProps) {
         err instanceof AssistantError ? err.message : 'Something went wrong talking to the assistant.';
       setItems((prev) => [...prev, { id: nextId(), kind: 'notice', variant: 'error', text: message }]);
     } finally {
+      requestRef.current = null;
       streamIdRef.current = null;
       setBusy(false);
     }
@@ -251,6 +257,7 @@ export function Chat({ controller, guitar, onGuitarChange }: ChatProps) {
           onFocus={() => void checkHealth()}
           onChange={(ev) => setInput(ev.target.value)}
         />
+        {busy && <button type="button" onClick={() => requestRef.current?.abort()}>Stop reply</button>}
         <button
           type="submit"
           className="send"
