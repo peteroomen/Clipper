@@ -160,7 +160,7 @@ void testFlatIsUnity() {
 
 // BAR 2: the range, and that boost and cut are mirrors.
 void testRangeAndSymmetry() {
-    for (int b : {0, 3, 5, 9}) {
+    for (int b : {0, 3, 5, 8}) {
         const double f0 = EqModel::bandCentreHz(b);
         const double up = bandGainDb(b, 1.0, f0);
         const double dn = bandGainDb(b, 0.0, f0);
@@ -173,9 +173,24 @@ void testRangeAndSymmetry() {
     }
 }
 
+// Manufacturer specifies a shelf, not a bell. Above 16 kHz it must continue
+// toward +/-12 dB. The chosen first-order turnover gives half-gain at 16 kHz.
+void testTopShelf() {
+    double previous = -1.0;
+    for (double f : {1000.0, 8000.0, 12000.0, 16000.0, 20000.0, 23000.0}) {
+        const double up = bandGainDb(9, 1.0, f), down = bandGainDb(9, 0.0, f);
+        std::printf("    shelf %.0f Hz: %+.3f / %+.3f dB\n", f, up, down);
+        assert(up > previous && up < 12.05);
+        assert(std::abs(up + down) < 0.05);
+        if (f == 16000.0) assert(std::abs(up - 6.0) < 0.05);
+        if (f == 23000.0) assert(up > 11.5);
+        previous = up;
+    }
+}
+
 // BAR 3: band centres land where the design equation says.
 void testBandCentres() {
-    for (int b = 0; b < EqModel::kNumBands; ++b) {
+    for (int b = 0; b < EqModel::kNumBands - 1; ++b) {
         const double nominal = EqModel::bandCentreHz(b);
         // Search for the actual peak around the nominal centre.
         double best = nominal, bestDb = -1e9;
@@ -454,6 +469,7 @@ int main(int argc, char** argv) {
     testFlatIsUnity();
     std::printf("- BAR 2: range and boost/cut symmetry\n");
     testRangeAndSymmetry();
+    testTopShelf();
     std::printf("- BAR 3: band centres\n");
     testBandCentres();
     std::printf("- BAR 4: proportional Q (the load-bearing one)\n");

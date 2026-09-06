@@ -41,6 +41,8 @@ This file is read by Claude Code at the start of every session. It captures conv
 
 ## Current State
 
+- **2026-09-06 audit PR 3/4:** corrected Champ feedback, screen/preamp supply routing and component values; Decade top slider is a high shelf. Earlier no-feedback claims are superseded by docs §78 and `docs/work/2026-09-06-audit-model-accuracy.md`. Circuit corrections change tone; hardware comparison remains outstanding.
+
 - **2026-09-06 audit PR 2/4:** Worker cabinet compiler with exact output-equivalent, allocation-free spectrum installation; pooled pedal retirement; abortable audio lifecycle; explicit assistant stream failure/cancel/timeout; Champ volume smoothing; native prepared scratch and 60 s tail. See `docs/work/2026-09-06-audit-audio-reliability.md`, docs §77.
 
 - **2026-09-06 audit PR 1/4:** synchronous rig commits prevent batched assistant edits from overwriting one another; startup and assistant amp/cab routing use shared registries, including Champ volume and Tweed 1×8. See `docs/work/2026-09-06-audit-rig-consistency.md` and docs §76.

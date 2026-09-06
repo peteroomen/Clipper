@@ -119,6 +119,16 @@ struct EqModel::Impl {
     double T = 1.0 / 48000.0;
 
     BandLeg legs[kNumBands];
+    double shelfB0 = 1.0, shelfB1 = 0.0, shelfA1 = 0.0, shelfState = 0.0;
+    void setShelf(double knob) {
+        // First-order reciprocal shelf: DC unity, high-frequency +/-12 dB.
+        // 16 kHz is the reconstructed half-gain turnover, not a resonant peak.
+        const double g = std::sqrt(levelKnobToGain(knob));
+        const double w = std::tan(kPi * std::min(16000.0, sr * 0.45) / sr);
+        const double den = w + 1.0 / g;
+        shelfB0 = (w + g) / den; shelfB1 = (w - g) / den;
+        shelfA1 = (w - 1.0 / g) / den;
+    }
 
     // Slider smoothers. A graphic EQ's sliders move under a mouse and under the
     // assistant, and the leg coefficients are rebuilt from them, so they get the
@@ -137,7 +147,7 @@ struct EqModel::Impl {
     void rebuild() {
         sumA = 1.0 / kRin;
         sumC = 1.0 / kRf;
-        for (int k = 0; k < kNumBands; ++k) {
+        for (int k = 0; k < kNumBands - 1; ++k) {
             sumA += legs[k].kA;
             sumC += legs[k].kC;
         }
@@ -149,7 +159,8 @@ EqModel::EqModel() : impl_(new Impl) {
     // Defaults in the CONSTRUCTOR, not in prepare(). §64 records the bug this
     // avoids: setting them in prepare() clobbers a setParameter made BEFORE
     // prepare, which is exactly what identical_core_test's reference chain does.
-    for (int k = 0; k < kNumBands; ++k) impl_->band[k].setTarget(0.5);
+    for (int k = 0; k < kNumBands - 1; ++k) impl_->band[k].setTarget(0.5);
+    impl_->band[9].setTarget(0.5);
     impl_->gain.setTarget(0.5);
     impl_->volume.setTarget(0.5);
 }
@@ -162,12 +173,15 @@ void EqModel::prepare(double sampleRate) {
     d.T = 1.0 / d.sr;
 
     const double smoothSec = 0.008;
-    for (int k = 0; k < kNumBands; ++k) {
+    for (int k = 0; k < kNumBands - 1; ++k) {
         d.legs[k].setRate(kBandHz[k], d.T);
         d.legs[k].reset();
         d.band[k].prepare(d.sr, smoothSec);
         d.legs[k].setPosition(sliderToX(d.band[k].value()));
     }
+    d.band[9].prepare(d.sr, smoothSec);
+    d.setShelf(d.band[9].value());
+    d.shelfState = 0.0;
     d.gain.prepare(d.sr, smoothSec);
     d.volume.prepare(d.sr, smoothSec);
     d.gainLin = levelKnobToGain(d.gain.value());
@@ -178,7 +192,8 @@ void EqModel::prepare(double sampleRate) {
 
 void EqModel::reset() {
     Impl& d = *impl_;
-    for (int k = 0; k < kNumBands; ++k) d.legs[k].reset();
+    d.shelfState = 0.0;
+    for (int k = 0; k < kNumBands - 1; ++k) d.legs[k].reset();
 }
 
 void EqModel::setBand(int index, float knob01) {
@@ -223,13 +238,14 @@ void EqModel::process(const float* in, float* out, int numFrames) {
     for (int n = 0; n < numFrames; ++n) {
         // Per-sample slider smoothing; the leg coefficients follow.
         bool moved = false;
-        for (int k = 0; k < kNumBands; ++k) {
+        for (int k = 0; k < kNumBands - 1; ++k) {
             if (!d.band[k].settled()) {
                 d.legs[k].setPosition(sliderToX(d.band[k].next()));
                 moved = true;
             }
         }
         if (moved) d.rebuild();
+        if (!d.band[9].settled()) d.setShelf(d.band[9].next());
 
         if (!d.gain.settled()) d.gainLin = levelKnobToGain(d.gain.next());
         if (!d.volume.settled()) d.volumeLin = levelKnobToGain(d.volume.next());
@@ -238,7 +254,7 @@ void EqModel::process(const float* in, float* out, int numFrames) {
         // Each leg's history term, and the summed history contribution.
         double bHist = 0.0;
         double eCache[kNumBands];
-        for (int k = 0; k < kNumBands; ++k) {
+        for (int k = 0; k < kNumBands - 1; ++k) {
             BandLeg& g = d.legs[k];
             const double e = g.vC + g.iPrev * g.eCoef - g.vL;
             eCache[k] = e;
@@ -249,7 +265,7 @@ void EqModel::process(const float* in, float* out, int numFrames) {
         const double vout = (-vin * d.sumA + bHist) / d.sumC;
 
         // Push each leg forward from the solved node voltages.
-        for (int k = 0; k < kNumBands; ++k) {
+        for (int k = 0; k < kNumBands - 1; ++k) {
             BandLeg& g = d.legs[k];
             const double e = eCache[k];
             const double w = (vin * g.ga + vout * g.gb + e * g.yz) * g.invD;
@@ -267,14 +283,16 @@ void EqModel::process(const float* in, float* out, int numFrames) {
         // chain (a real one has a second inverting stage after it — the GE-7's
         // own output buffer — and a pedal that flips polarity when engaged would
         // be a defect on a board where anything can be reordered).
-        out[n] = static_cast<float>(-vout * d.volumeLin);
+        const double shelfOut = d.shelfB0 * (-vout) + d.shelfState;
+        d.shelfState = flushDenormal(d.shelfB1 * (-vout) - d.shelfA1 * shelfOut);
+        out[n] = static_cast<float>(shelfOut * d.volumeLin);
     }
 }
 
 double EqModel::maxAbsRestingState() const {
     const Impl& d = *impl_;
-    double m = 0.0;
-    for (int k = 0; k < kNumBands; ++k) {
+    double m = std::abs(d.shelfState);
+    for (int k = 0; k < kNumBands - 1; ++k) {
         const BandLeg& g = d.legs[k];
         m = std::max(m, std::abs(g.vC));
         m = std::max(m, std::abs(g.vL));
