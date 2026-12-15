@@ -276,7 +276,7 @@ ClipperAudioProcessorEditor::ClipperAudioProcessorEditor(ClipperAudioProcessor& 
     themeChip_.onClick = [this] { cycleTheme(); };
     addAndMakeVisible(themeChip_);
     if (proc_.wrapperType == juce::AudioProcessor::wrapperType_Standalone) {
-        bridgeChip_.setTint(skin::benchInkDim());
+        bridgeChip_.setTint(skin::inkDim);
         bridgeChip_.onClick = [this] { showBridgeMenu(); };
         addAndMakeVisible(bridgeChip_);
     }
@@ -428,6 +428,7 @@ void ClipperAudioProcessorEditor::showBridgeMenu() {
             if (choice == 6) {
                 session.reset();
                 self->bridgeChip_.setText("BRIDGE OFF");
+                self->bridgeChip_.setTint(skin::inkDim);
                 return;
             }
             if (choice <= 3 && !session) {
@@ -438,6 +439,7 @@ void ClipperAudioProcessorEditor::showBridgeMenu() {
                         "Bridge unavailable", "Cannot listen on 127.0.0.1:48763. Check for another instance.");
                     return;
                 }
+                self->bridgeChip_.setTint(juce::Colour(0xff74cfb8));
                 self->bridgeChip_.setText(choice == 1 ? "BRIDGE: TEST" :
                                           choice == 2 ? "BRIDGE: RIFF" : "BRIDGE: VERSE");
                 self->showBridgeMenu();
