@@ -1,6 +1,12 @@
 # Tonesmith
 An AI-assisted Guitar Rig Sim
 
+## Native standalone and browser control
+
+Build and launch on macOS with `bash scripts/native.sh`. Choose **Bridge off**
+to try the [local browser control panel](docs/TONE-BRIDGE.md). This optional
+service controls the native rig and starts disabled.
+
 ## Mac desktop app
 
 A native macOS wrapper lives in [`electron/`](electron/): it runs the same proxy

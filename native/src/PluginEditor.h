@@ -58,6 +58,7 @@
 #include "ClipperLookAndFeel.h"
 #include "PedalCard.h"
 #include "PluginProcessor.h"
+#include "ToneBridge.h"
 
 namespace clipper::native {
 
@@ -186,6 +187,9 @@ private:
     juce::ComboBox ampVoiceBox_, oversampleBox_;
     std::unique_ptr<ComboAttach> ampVoiceAttach_, oversampleAttach_;
     ChipButton themeChip_;
+    ChipButton bridgeChip_{"BRIDGE OFF"};
+    std::unique_ptr<ToneBridge> bridge_;
+    void showBridgeMenu();
     skin::ThemeMode themeMode_{skin::ThemeMode::Auto};
 
     // INPUT card.
