@@ -163,8 +163,13 @@ int main() {
         ClipperAudioProcessor proc;
         proc.setStateInformation(customBlob.getData(), (int)customBlob.getSize());
         proc.prepareToPlay(48000.0, 128);
-        check(proc.cabChoice() == CAB_CLEAN212,
-              "a session whose IR is missing falls back to the Clean 2x12");
+        // The PARAMETER stays on Custom (a plugin must not rewrite its own
+        // parameters on init: auval fails it and Logic refuses to load it); what
+        // PLAYS is the Clean 2x12, and the chip and the note say so.
+        check(proc.cabChoice() == CAB_CUSTOM,
+              "a session whose IR is missing keeps its Custom parameter value");
+        check(proc.cabLabel() == proc.cabChoiceName(CAB_CLEAN212),
+              "...plays the Clean 2x12 and names it on the chip");
         check(proc.cabNote().isNotEmpty(), "...and says so, rather than failing silently");
         std::printf("  note: \"%s\"\n", proc.cabNote().toRawUTF8());
         check(proc.customIrLabel().isEmpty(), "the stale IR label is cleared");
@@ -181,9 +186,33 @@ int main() {
         check(writeTestIr(irFile, 48000.0, 512, 1), "the IR file is back on disk");
         proc.setCabChoice(CAB_CUSTOM);
         check(proc.cabChoice() == CAB_CUSTOM, "re-selecting Custom takes this time");
+        check(proc.cabLabel() == "Test Cab 1x12", "the chip names the IR again");
         check(proc.customIrLabel() == "Test Cab 1x12", "the IR was re-read");
         check(proc.cabNote().isEmpty(), "and the fallback note is cleared");
         irFile.deleteFile();
+    }
+
+    // ---- 3b. auval's "parameters retain value across reset and initialization"
+    // Set Custom with NO IR ever loaded, then initialise. The value must survive.
+    std::printf("\n--- parameter survives initialisation (auval) ---\n");
+    {
+        ClipperAudioProcessor proc;
+        auto* p = proc.apvts.getParameter(pid::cabModel);
+        check(p != nullptr, "the cabModel parameter exists");
+        p->setValueNotifyingHost(p->convertTo0to1((float)CAB_CUSTOM));
+        proc.prepareToPlay(48000.0, 128);
+        proc.releaseResources();
+        proc.prepareToPlay(44100.0, 512);
+        check(proc.cabChoice() == CAB_CUSTOM,
+              "Custom with no IR survives prepareToPlay (auval init test)");
+        check(proc.cabNote().isNotEmpty(), "...and the fallback is reported");
+    }
+    {
+        ClipperAudioProcessor proc;
+        proc.prepareToPlay(48000.0, 128);
+        proc.setCabChoice(CAB_TWEED8);
+        check(proc.cabLabel() == proc.cabChoiceName(CAB_TWEED8),
+              "the Tweed 1x8 is named on the chip (it used to read Clean 2x12)");
     }
 
     // ---- 4. an UNREADABLE file is refused, the current cab keeps playing -----
