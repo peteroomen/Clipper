@@ -1,5 +1,6 @@
 #include "ClipperLookAndFeel.h"
 #include "UiSound.h"
+#include "Hardware.h"
 
 namespace clipper::native {
 
@@ -333,20 +334,14 @@ void drawJewel(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour accent,
 void drawJack(juce::Graphics& g, juce::Point<float> centre, float diameter) {
     const float r = diameter * 0.5f;
     juce::Rectangle<float> body(centre.x - r, centre.y - r, diameter, diameter);
-    // The socket ring: a recessed well (inset dark TL + light BR, board.css .jack).
-    g.setColour(well);
+    g.setColour(juce::Colour(0xff090909));
+    g.fillEllipse(body.expanded(1));
+    hardware::chrome(g, body);
     g.fillEllipse(body);
-    g.setColour(shDarker);
-    g.drawEllipse(body.reduced(0.5f).translated(0.7f, 0.8f), 1.6f);
-    g.setColour(shLight);
-    g.drawEllipse(body.reduced(0.5f).translated(-0.6f, -0.6f), 1.2f);
-    // The bore (.jack::after) — a darker inner disc. Chassis-toned, not bench-toned:
-    // a jack is hardware and reads the same in both themes.
-    auto bore = body.reduced(diameter * 0.25f);
-    g.setColour(well.darker(0.6f));
-    g.fillEllipse(bore);
-    g.setColour(shDarker);
-    g.drawEllipse(bore.reduced(0.4f), 0.9f);
+    g.setColour(juce::Colour(0xff17181b));
+    g.fillEllipse(body.reduced(2));
+    g.setColour(juce::Colour(0xff060607));
+    g.fillEllipse(body.reduced(4));
 }
 
 void drawCable(juce::Graphics& g, juce::Point<float> from, juce::Point<float> to) {
@@ -554,95 +549,44 @@ void ClipperLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int w
     auto bounds = juce::Rectangle<int>(x, y, w, h).toFloat();
     const float side = juce::jmin(bounds.getWidth(), bounds.getHeight());
     const auto centre = bounds.getCentre();
-    const float bodyR = side * 0.5f * 0.80f;  // knob body
-    const float arcR = side * 0.5f * 0.95f;   // arc floats outside the body
+    if (side < 4) return;
+    const auto accent = s.findColour(juce::Slider::rotarySliderFillColourId);
+    const bool light = s.getProperties().getWithDefault("clipperLightScheme", false);
     const float angle = kArcStart + sliderPos * (kArcEnd - kArcStart);
+    const float radius = side * 0.36f;
+    auto dial = bounds.withSizeKeepingCentre(2 * radius, 2 * radius);
+    const float x0 = centre.x, y0 = centre.y;
+    auto line = [&](float a, float start, float end, float stroke) {
+        const float dx = std::sin(a) * side, dy = -std::cos(a) * side;
+        g.drawLine(x0 + start * dx, y0 + start * dy, x0 + end * dx, y0 + end * dy, stroke);
+    };
 
-    auto accent = s.findColour(juce::Slider::rotarySliderFillColourId);
-    const bool dim = !s.isEnabled();
-    if (dim) accent = accent.withAlpha(0.30f);
-    // Which token context this dial resolves in (NeuKnob::setScheme). Web parity:
-    // amp knobs are LIGHT porcelain, pedal knobs the pinned-dark chassis.
-    const skin::Scheme& sc = s.getProperties().getWithDefault("clipperLightScheme", false)
-                                 ? skin::lightBench()
-                                 : skin::darkIsland();
+    g.setColour(juce::Colour(0x50000000));
+    g.fillEllipse(dial.expanded(1).translated(1, 2));
+    g.setColour((light ? juce::Colours::black : hardware::ivory).withAlpha(0.56f));
+    for (int i = 0; i <= 10; ++i)
+        line(kArcStart + (kArcEnd - kArcStart) * i * 0.1f, 0.45f, 0.496f, i % 5 ? 1 : 2);
+    juce::Path sweep;
+    sweep.addCentredArc(x0, y0, side * 0.405f, side * 0.405f, 0, kArcStart, angle, true);
+    g.setColour(accent.withMultipliedAlpha(s.isEnabled() ? 1.0f : 0.32f));
+    g.strokePath(sweep, juce::PathStrokeType(juce::jmax(1.5f, side * 0.035f)));
 
-    // --- body cast shadows: the web's DUAL 6px 6px 14 sh-dark + -5 -5 12 sh-light.
-    // The light counter-shadow is what makes the body read as RAISED — it was
-    // missing entirely before this pass (visible on the porcelain amp knobs,
-    // subtle-but-present on the dark chassis, exactly like the CSS).
-    {
-        juce::Path bp;
-        bp.addEllipse(centre.x - bodyR, centre.y - bodyR, bodyR * 2.0f, bodyR * 2.0f);
-        juce::DropShadow(sc.shDark, (int)(bodyR * 0.55f), {3, 4}).drawForPath(g, bp);
-        juce::DropShadow(sc.shLight, (int)(bodyR * 0.48f), {-3, -3}).drawForPath(g, bp);
-    }
-    // --- body (--cap-edge 145deg) ---
-    {
-        juce::Rectangle<float> br(centre.x - bodyR, centre.y - bodyR, bodyR * 2.0f,
-                                  bodyR * 2.0f);
-        g.setGradientFill(juce::ColourGradient(sc.capEdgeTop, br.getTopLeft(),
-                                               sc.capEdgeBot, br.getBottomRight(),
-                                               false));
-        g.fillEllipse(br);
-    }
-    // --- knurled skirt (repeating-conic 2.5deg/9deg dark ticks, opacity .35) ---
-    {
-        g.setColour(sc.shDark.withMultipliedAlpha(0.35f));
-        const int teeth = 40;
-        const float rOut = bodyR * 0.99f;
-        const float rIn = bodyR * 0.86f;
-        for (int i = 0; i < teeth; ++i) {
-            float a = (float)i / (float)teeth * juce::MathConstants<float>::twoPi;
-            float ca = std::cos(a), sa = std::sin(a);
-            g.drawLine(centre.x + ca * rIn, centre.y + sa * rIn, centre.x + ca * rOut,
-                       centre.y + sa * rOut, 1.4f);
-        }
-    }
-    // --- cap dome (--cap 145deg) — the web cap has BOTH inset rims AND its own
-    // cast shadow onto the skirt (2px 3px 6px sh-darker), which is the depth cue
-    // that separates cap from knurl.
-    const float capR = bodyR * 0.80f;
-    {
-        juce::Rectangle<float> cr(centre.x - capR, centre.y - capR, capR * 2.0f,
-                                  capR * 2.0f);
-        {
-            juce::Path cp;
-            cp.addEllipse(cr);
-            juce::DropShadow(sc.shDarker, 5, {2, 3}).drawForPath(g, cp);
-        }
-        g.setGradientFill(juce::ColourGradient(sc.capTop, cr.getTopLeft(), sc.capBot,
-                                               cr.getBottomRight(), false));
-        g.fillEllipse(cr);
-        g.setColour(sc.shLight.withMultipliedAlpha(0.35f));  // inset light TL rim
-        g.drawEllipse(cr.reduced(0.6f).translated(-0.4f, -0.4f), 1.1f);
-        g.setColour(sc.shDarker);  // inset dark bottom-right
-        g.drawEllipse(cr.reduced(0.6f).translated(0.6f, 0.8f), 1.0f);
-    }
-    // --- ink pointer ---
-    {
-        juce::Path ptr;
-        float pw = juce::jmax(2.4f, bodyR * 0.10f);
-        ptr.addRoundedRectangle(-pw * 0.5f, -capR * 0.92f, pw, capR * 0.52f, pw * 0.5f);
-        g.setColour(sc.ink.withAlpha(dim ? 0.4f : 0.85f));
-        g.fillPath(ptr, juce::AffineTransform::rotation(angle).translated(centre));
-    }
-    // --- the floating value ARC (track + accent fill) ---
-    {
-        const float thick = juce::jmax(2.6f, side * 0.055f);
-        juce::Path track;
-        track.addCentredArc(centre.x, centre.y, arcR, arcR, 0.0f, kArcStart, kArcEnd, true);
-        g.setColour(sc.arcTrack);
-        g.strokePath(track, juce::PathStrokeType(thick, juce::PathStrokeType::curved,
-                                                 juce::PathStrokeType::rounded));
-        if (sliderPos > 0.0008f) {
-            juce::Path val;
-            val.addCentredArc(centre.x, centre.y, arcR, arcR, 0.0f, kArcStart, angle, true);
-            g.setColour(accent);
-            g.strokePath(val, juce::PathStrokeType(thick, juce::PathStrokeType::curved,
-                                                   juce::PathStrokeType::rounded));
-        }
-    }
+    g.setGradientFill({juce::Colour(0xff515458), dial.getTopLeft(),
+                       juce::Colour(0xff08090b), dial.getBottomLeft(), false});
+    g.fillEllipse(dial);
+    g.setColour(juce::Colour(0xff07080a));
+    for (int i = 0; i < 36; ++i)
+        line(juce::MathConstants<float>::twoPi * i / 36, 0.278f, 0.36f, side * 0.021f);
+    auto cap = dial.reduced(radius * 0.19f);
+    g.setGradientFill({juce::Colour(0xff46494d), cap.getTopLeft(),
+                       juce::Colour(0xff111215), cap.getBottomRight(), false});
+    g.fillEllipse(cap);
+    g.setColour(juce::Colour(0xff090a0b));
+    g.drawEllipse(cap, 1.3f);
+    g.setColour(juce::Colour(s.isMouseOverOrDragging() ? 0xaaffffff : 0x32ffffff));
+    g.drawEllipse(cap.reduced(1), 1);
+    g.setColour(hardware::ivory.withAlpha(s.isEnabled() ? 1.0f : 0.5f));
+    line(angle, 0.09f, 0.34f, juce::jmax(2.2f, side * 0.05f));
 }
 
 void ClipperLookAndFeel::drawComboBox(juce::Graphics& g, int w, int h, bool /*isDown*/,
@@ -731,13 +675,15 @@ NeuKnob::NeuKnob() {
 
     nameLabel_.setJustificationType(juce::Justification::centred);
     nameLabel_.setColour(juce::Label::textColourId, skin::inkDim);
-    nameLabel_.setFont(skin::monoFont(10.5f));
+    nameLabel_.setBorderSize({});
+    valueLabel_.setBorderSize({});
+    nameLabel_.setFont(skin::monoFont(11.7f).boldened());
     nameLabel_.setInterceptsMouseClicks(false, false);
     addAndMakeVisible(nameLabel_);
 
     valueLabel_.setJustificationType(juce::Justification::centred);
     valueLabel_.setColour(juce::Label::textColourId, accent_);
-    valueLabel_.setFont(skin::monoFont(11.5f).boldened());
+    valueLabel_.setFont(skin::monoFont(12.6f).boldened());
     valueLabel_.setInterceptsMouseClicks(false, false);
     addAndMakeVisible(valueLabel_);
 
@@ -762,11 +708,13 @@ void NeuKnob::setScheme(const skin::Scheme& s) {
     scheme_ = &s;
     slider_.getProperties().set("clipperLightScheme", &s == &skin::lightBench());
     nameLabel_.setColour(juce::Label::textColourId,
-                         dimmed_ ? s.inkDim.withAlpha(0.5f) : s.inkDim);
+                         dimmed_ ? s.ink.withAlpha(0.55f) : s.ink);
     repaint();
 }
 
 void NeuKnob::setName(const juce::String& n) {
+    slider_.setTitle(n);
+    slider_.setTooltip(n + "  /  Drag to adjust, double-click to reset");
     nameLabel_.setText(n.toUpperCase(), juce::dontSendNotification);
 }
 
@@ -784,7 +732,7 @@ void NeuKnob::setDimmed(bool d) {
     valueLabel_.setColour(juce::Label::textColourId,
                           d ? accent_.withAlpha(0.45f) : accent_);
     nameLabel_.setColour(juce::Label::textColourId,
-                         d ? sc.inkDim.withAlpha(0.5f) : sc.inkDim);
+                         d ? sc.ink.withAlpha(0.55f) : sc.ink);
     repaint();
 }
 
@@ -800,13 +748,18 @@ void NeuKnob::setPositions(juce::StringArray labels) {
         valueLabel_.setFont(skin::monoFont(10.0f).boldened());
     } else {
         slider_.setRange(0.0, 1.0, 0.0);
-        valueLabel_.setFont(skin::monoFont(11.5f).boldened());
+        valueLabel_.setFont(skin::monoFont(12.6f).boldened());
     }
     refreshReadout();
     repaint();
 }
 
 void NeuKnob::refreshReadout() {
+    if (trimDb_) {
+        const double db = std::round((36 * slider_.getValue() - 12) * 10) / 10;
+        valueLabel_.setText(juce::String(db + 0.0, 1) + " dB", juce::dontSendNotification);
+        return;
+    }
     const int n = positions_.size();
     if (n >= 2) {
         // Read the DETENT, not the raw value: a session written by an older build
@@ -870,55 +823,36 @@ void Footswitch::paintRound(juce::Graphics& g, juce::Rectangle<float> r) {
     const float capH = caption_.isEmpty() ? 0.0f : 16.0f;
     // The web disc is 88 px (104 on the Muff's wide face); scale down only if the
     // slot is genuinely smaller than that.
-    const float want = shape_ == Shape::BigRound ? 104.0f : 88.0f;
-    float d = juce::jmin(want, juce::jmin(r.getWidth(), r.getHeight() - capH - 4.0f));
-    d = juce::jmax(44.0f, d);
-    // Centre the disc + its caption in the zone: a stomp pinned to the top of a
-    // tall slot leaves the enclosure looking half-empty below it.
-    const float top = r.getY() + juce::jmax(0.0f, (r.getHeight() - d - capH - 4.0f) * 0.5f);
-    juce::Rectangle<float> stomp(r.getCentreX() - d * 0.5f, top, d, d);
-
-    juce::Path sp;
-    sp.addEllipse(stomp);
-    // 8px 8px 18px sh-dark + -7 -7 16 sh-light (raised) collapsing to 3/3/8 + -3/-3/7
-    // while pressed — the web .fsw dual shadow, light counter included.
-    juce::DropShadow(skin::shDark, pressed_ ? 8 : 16, pressed_ ? juce::Point<int>{3, 3}
-                                                               : juce::Point<int>{5, 6})
-        .drawForPath(g, sp);
-    juce::DropShadow(skin::shLight, pressed_ ? 7 : 14, pressed_ ? juce::Point<int>{-3, -3}
-                                                                : juce::Point<int>{-5, -5})
-        .drawForPath(g, sp);
-    g.setGradientFill(juce::ColourGradient(skin::capEdgeTop, stomp.getTopLeft(),
-                                           skin::capEdgeBot, stomp.getBottomRight(), false));
-    g.fillEllipse(stomp);
-    // .fsw::before — the inset cap dome (inset 10px on an 88px disc).
-    auto inner = stomp.reduced(d * 0.114f);
-    g.setGradientFill(juce::ColourGradient(skin::capTop, inner.getTopLeft(), skin::capBot,
-                                           inner.getBottomRight(), false));
-    g.fillEllipse(inner);
-    g.setColour(juce::Colour(0x14FFFFFF));
-    g.drawEllipse(inner.reduced(0.5f), 1.0f);
-    if (pressed_) {  // inset 2px 2px 6px --sh-darker
-        g.setColour(skin::shDarker);
-        g.drawEllipse(stomp.reduced(1.4f), 2.6f);
-    }
-    // .fsw::after — the fine grip ring (repeating conic, opacity .3).
-    g.setColour(skin::shDarker.withAlpha(0.3f));
-    auto grip = stomp.reduced(d * 0.34f);
-    for (int i = 0; i < 16; ++i) {
-        const float a = (float)i / 16.0f * juce::MathConstants<float>::twoPi;
-        const float gx = grip.getCentreX() + std::cos(a) * grip.getWidth() * 0.5f;
-        const float gy = grip.getCentreY() + std::sin(a) * grip.getHeight() * 0.5f;
-        g.fillEllipse(gx - 1.0f, gy - 1.0f, 2.0f, 2.0f);
-    }
-    if (capH > 0.0f) {  // .fsw-label
-        g.setColour(skin::inkFaint);
-        g.setFont(skin::monoFont(9.5f));
-        g.drawText(caption_.toUpperCase(),
-                   juce::Rectangle<float>(r.getX(), stomp.getBottom() + 4.0f, r.getWidth(),
-                                          capH),
-                   juce::Justification::centred);
-    }
+    const float want = shape_ == Shape::BigRound ? 80.0f : 64.0f;
+    const float d = juce::jlimit(1.0f, want, juce::jmin(r.getWidth(), r.getHeight() - capH - 8));
+    auto base = r.withTrimmedBottom(capH).withSizeKeepingCentre(d, d);
+    auto centre = base.getCentre();
+    juce::Path nut;
+    nut.addPolygon(centre, 6, d * 0.46f, 0.2f);
+    juce::DropShadow(juce::Colour(0xb0000000), 6, {2, 4}).drawForPath(g, nut);
+    g.setColour(juce::Colour(0xff101114));
+    g.fillEllipse(base);
+    hardware::chrome(g, base);
+    g.drawEllipse(base.reduced(1), 1.5f);
+    g.fillPath(nut);
+    g.setColour(juce::Colour(0xff27282a));
+    g.fillEllipse(base.reduced(d * 0.16f));
+    auto stem = base.reduced(d * 0.20f);
+    hardware::chrome(g, stem);
+    g.fillEllipse(stem);
+    auto cap = stem.translated(0, pressed_ ? -1.0f : -d * 0.07f);
+    g.setGradientFill({juce::Colour(0xfffbfbf4), cap.getTopLeft(),
+                       juce::Colour(0xff929397), cap.getBottomRight(), false});
+    g.fillEllipse(cap);
+    g.setColour(juce::Colour(0xff585a5b));
+    g.drawEllipse(cap, 1);
+    g.drawEllipse(cap.reduced(3), 0.7f);
+    g.setColour(juce::Colours::white);
+    g.drawEllipse(cap.reduced(1), 1);
+    g.setColour(engaged_ ? hardware::ivory : skin::inkDim);
+    g.setFont(skin::monoFont(11.0f).boldened());
+    g.drawText(caption_, r.withTop(base.getBottom() + 4).withHeight(capH),
+               juce::Justification::centred);
 }
 
 void Footswitch::paintTreadle(juce::Graphics& g, juce::Rectangle<float> r) {
@@ -1019,7 +953,14 @@ void Footswitch::paintPad(juce::Graphics& g, juce::Rectangle<float> r) {
 // ===========================================================================
 // ChipButton (the .rack-btn / .tray-add pill)
 // ===========================================================================
-ChipButton::ChipButton(const juce::String& text) : text_(text) {}
+ChipButton::ChipButton(const juce::String& text) : text_(text) {
+    setMouseCursor(juce::MouseCursor::PointingHandCursor);
+}
+
+ChipButton::ChipButton(Icon icon) : ChipButton() {
+    icon_ = icon;
+    if (icon == Icon::Grip) setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+}
 
 void ChipButton::mouseDown(const juce::MouseEvent&) {
     if (!enabled_) return;
@@ -1037,7 +978,7 @@ void ChipButton::mouseDrag(const juce::MouseEvent& e) {
     onDrag(getX() + e.x);
 }
 
-void ChipButton::mouseUp(const juce::MouseEvent&) {
+void ChipButton::mouseUp(const juce::MouseEvent& e) {
     const bool wasDragged = dragged_;
     held_ = false;
     dragged_ = false;
@@ -1046,30 +987,49 @@ void ChipButton::mouseUp(const juce::MouseEvent&) {
     uisound::thunk(false);
     if (wasDragged) {
         if (onDragEnd) onDragEnd();
-    } else if (onClick) {
+    } else if (onClick && getLocalBounds().contains(e.getPosition())) {
         onClick();
     }
 }
 
 void ChipButton::paint(juce::Graphics& g) {
     auto r = getLocalBounds().toFloat().reduced(1.0f);
-    const float radius = juce::jmin(7.0f, r.getHeight() * 0.35f);
-    if (held_) {
-        // :active — the raised pill inverts to a recess.
-        g.setColour(skin::well);
-        g.fillRoundedRectangle(r, radius);
-        g.setColour(skin::shDarker);
-        g.drawRoundedRectangle(r.reduced(0.5f).translated(0.6f, 0.7f), radius, 1.6f);
-    } else {
-        juce::Path p = roundedRectPath(r, radius);
-        juce::DropShadow(skin::shDark, 5, {2, 2}).drawForPath(g, p);
-        skin::fillDiagGradient(g, r, skin::capEdgeTop, skin::capEdgeBot);
-        g.setColour(juce::Colour(0x12FFFFFF));
-        g.strokePath(roundedRectPath(r.reduced(0.5f), radius), juce::PathStrokeType(1.0f));
+    const bool hover = enabled_ && isMouseOver();
+    hardware::shade(g, r, juce::Colour(held_ ? 0xff111215 : 0xff36393e),
+                    juce::Colour(0xff191b1e), 5);
+    g.setColour(hover ? tint_ : juce::Colour(0x48ffffff));
+    g.drawRoundedRectangle(r, 5, 1);
+    g.setColour(enabled_ ? (hover ? hardware::ivory : tint_) : tint_.withAlpha(0.32f));
+    float x = r.getCentreX(), y = r.getCentreY() + (held_ ? 1 : 0);
+    auto arrow = [&](float dir, float offset, float size) {
+        float tip = x + dir * size * 0.5f;
+        g.drawLine(tip - dir * size, y + offset - size, tip, y + offset, 1.6f);
+        g.drawLine(tip - dir * size, y + offset + size, tip, y + offset, 1.6f);
+    };
+    switch (icon_) {
+        case Icon::Grip:
+            for (float i : {-2.f, 2.f})
+                for (float j : {-4.f, 0.f, 4.f}) g.fillEllipse(x+i-1, y+j-1, 2, 2);
+            break;
+        case Icon::Remove:
+            g.drawLine(x-4, y-4, x+4, y+4, 1.6f);
+            g.drawLine(x-4, y+4, x+4, y-4, 1.6f);
+            break;
+        case Icon::Swap:
+            for (float dir : {-1.f, 1.f}) {
+                g.drawLine(x - 5, y - 2 * dir, x + 5, y - 2 * dir, 1.3f);
+                x += 3.5f * dir;
+                arrow(dir, -2 * dir, 2.6f);
+                x -= 3.5f * dir;
+            }
+            break;
+        case Icon::Left:  arrow(-1, 0, 4); break;
+        case Icon::Right: arrow(1, 0, 4); break;
+        case Icon::None:
+            g.setFont(skin::monoFont(juce::jmin(13.0f, r.getHeight() * 0.62f)).boldened());
+            g.drawText(text_, r.reduced(5, 0), juce::Justification::centred);
+            break;
     }
-    g.setColour(enabled_ ? tint_ : tint_.withAlpha(0.35f));
-    g.setFont(skin::monoFont(juce::jmin(12.0f, r.getHeight() * 0.62f)));
-    g.drawText(text_, r, juce::Justification::centred);
 }
 
 // ===========================================================================
@@ -1150,7 +1110,11 @@ void LeverToggle::paint(juce::Graphics& g) {
     auto r = getLocalBounds().toFloat();
     // .t-slot: 30x54, radius 15, a carved well (inset 4/4/9 darker + -3/-3/7 light).
     juce::Rectangle<float> slot(r.getCentreX() - kSlotW * 0.5f, r.getY(), kSlotW, kSlotH);
-    skin::drawWell(g, slot, 15.0f, sc);
+    hardware::shade(g, slot, juce::Colour(0xff08090a), juce::Colour(0xff303236), 15);
+    g.setColour(juce::Colour(0x4effffff));
+    g.drawRoundedRectangle(slot, 15, 1);
+    g.setColour(on_ ? accent_.brighter(0.4f) : juce::Colour(0xff777879));
+    g.fillRoundedRectangle(slot.getCentreX() - 4, slot.getY() + 13, 8, 3, 1);
     // .t-lever: inset 4 px each side, 24 px tall, top 4 (off) → 26 (on), animated.
     // The travel is exactly (slotH - 2*inset - leverH) = 22 px, so the settled lit
     // position IS the web's top:26px with the 4 px bottom inset preserved.
@@ -1164,30 +1128,14 @@ void LeverToggle::paint(juce::Graphics& g) {
     }
     // The lit gradient only once the lever has crossed halfway, like the web's
     // class flip (the colour switches while the slide is in flight).
-    const bool lit = leverPos_ > 0.5f;
-    if (lit) {
-        g.setGradientFill(juce::ColourGradient(
-            accent_.interpolatedWith(skin::ground(), 0.40f), lever.getTopLeft(),
-            accent_.interpolatedWith(juce::Colours::black, 0.15f), lever.getBottomRight(),
-            false));
-    } else {
-        g.setGradientFill(juce::ColourGradient(sc.capTop, lever.getTopLeft(), sc.capBot,
-                                               lever.getBottomRight(), false));
-    }
-    g.fillRoundedRectangle(lever, 12.0f);
-    // inset 0 1px 1px sh-light. On the UNLIT cap this is the web's rim. On the LIT
-    // lever it is not: --sh-light is rgba(255,255,255,.95) in light theme, and a
-    // 95 %-white hairline across a saturated accent reads as a white LINE painted on
-    // the orange (the owner's report), not as light catching a cap edge. The lit
-    // lever takes a rim of its own accent, brightened — the same cue, in the right
-    // material.
-    g.setColour(lit ? accent_.brighter(0.55f).withAlpha(0.35f)
-                    : sc.shLight.withMultipliedAlpha(0.7f));
-    g.drawLine(lever.getX() + 6.0f, lever.getY() + 1.0f, lever.getRight() - 6.0f,
-               lever.getY() + 1.0f, 1.0f);
-    // caption (.toggle .k-name — ink-dim, mono small caps).
-    g.setColour(sc.inkDim);
-    g.setFont(skin::monoFont(9.5f));
+    hardware::chrome(g, lever);
+    g.fillRoundedRectangle(lever, 11);
+    g.setColour(juce::Colour(0xff313237));
+    for (int i : {-3, 0, 3})
+        g.drawHorizontalLine(juce::roundToInt(lever.getCentreY()) + i,
+                             lever.getX() + 5, lever.getRight() - 5);
+    g.setColour(sc.ink);
+    g.setFont(skin::monoFont(11.0f).boldened());
     g.drawText(caption_.toUpperCase(), r.withTop(slot.getBottom() + 5.0f),
                juce::Justification::centredTop);
 }
@@ -1247,51 +1195,24 @@ void PowerControl::paint(juce::Graphics& g) {
     juce::Rectangle<float> rocker(r.getCentreX() - kRockerW * 0.5f, rockerY, kRockerW,
                                   juce::jmin(kRockerH, r.getBottom() - kPowerCaptionH -
                                                            4.0f - rockerY));
-    juce::Path rp = roundedRectPath(rocker, 12.0f);
-    // .rocker dual shadow: 5px 5px 12px sh-dark + -4 -4 10 sh-light.
-    juce::DropShadow(sc.shDark, 9, {3, 3}).drawForPath(g, rp);
-    juce::DropShadow(sc.shLight, 8, {-3, -3}).drawForPath(g, rp);
-    {
-        juce::Graphics::ScopedSaveState ss(g);
-        g.reduceClipRegion(rp);
-        skin::fillDiagGradient(g, rocker, sc.capEdgeTop, sc.capEdgeBot);
-    }
-    // Two rocker halves (::before top / ::after bottom): left/right 6, height 24,
-    // radius 8. The RAISED half is --cap with an inset light-top/dark-bottom pair;
-    // the PRESSED half is --well with an inset 3/3/6 darker. When on, the TOP is
-    // pressed in.
-    const float halfH = juce::jmin(24.0f, rocker.getHeight() * 0.5f - 8.0f);
-    auto top = juce::Rectangle<float>(rocker.getX() + 6.0f, rocker.getY() + 6.0f,
-                                      rocker.getWidth() - 12.0f, halfH);
-    auto bot = juce::Rectangle<float>(rocker.getX() + 6.0f,
-                                      rocker.getBottom() - 6.0f - halfH,
-                                      rocker.getWidth() - 12.0f, halfH);
-    auto drawHalf = [&](juce::Rectangle<float> h, bool raised) {
-        if (raised) {
-            g.setGradientFill(juce::ColourGradient(sc.capTop, h.getTopLeft(), sc.capBot,
-                                                   h.getBottomRight(), false));
-            g.fillRoundedRectangle(h, 8.0f);
-            g.setColour(sc.shLight.withMultipliedAlpha(0.65f));  // inset 1px 2px 3px light
-            g.drawLine(h.getX() + 5.0f, h.getY() + 1.2f, h.getRight() - 5.0f,
-                       h.getY() + 1.2f, 1.2f);
-            g.setColour(sc.shDarker);  // inset -1 -2 4 darker (bottom lip)
-            g.drawLine(h.getX() + 5.0f, h.getBottom() - 1.0f, h.getRight() - 5.0f,
-                       h.getBottom() - 1.0f, 1.0f);
-        } else {
-            g.setColour(sc.well);
-            g.fillRoundedRectangle(h, 8.0f);
-            juce::Graphics::ScopedSaveState ss(g);
-            g.reduceClipRegion(roundedRectPath(h, 8.0f));
-            g.setColour(sc.shDarker);  // inset 3px 3px 6px darker
-            g.strokePath(roundedRectPath(h.translated(1.4f, 1.6f), 8.0f),
-                         juce::PathStrokeType(2.6f));
-        }
-    };
-    drawHalf(top, !on_);
-    drawHalf(bot, on_);
-
-    g.setColour(sc.inkFaint);
-    g.setFont(skin::monoFont(9.5f));
+    hardware::shade(g, rocker, juce::Colour(0xff46474a), juce::Colour(0xff050506), 7);
+    auto face = rocker.reduced(5);
+    g.setColour(juce::Colour(0xff09090a));
+    g.fillRoundedRectangle(face.expanded(1), 4);
+    const auto red = juce::Colour(on_ ? 0xffeb4527 : 0xff8c271b);
+    juce::ColourGradient gradient(red.darker(on_ ? 1.6f : 0.2f), face.getTopLeft(),
+                                  red.darker(on_ ? 0.25f : 1.9f), face.getBottomLeft(), false);
+    gradient.addColour(on_ ? 0.8 : 0.2, red);
+    g.setGradientFill(gradient);
+    g.fillRoundedRectangle(face, 4);
+    g.setColour(juce::Colour(0x55ffffff));
+    g.drawRoundedRectangle(face.reduced(1), 3, 1);
+    g.setColour(hardware::ivory);
+    const float cx = face.getCentreX();
+    g.drawLine(cx, face.getY() + 8, cx, face.getY() + 18, 2);
+    g.drawEllipse(cx - 4, face.getBottom() - 18, 8, 8, 1.5f);
+    g.setColour(sc.ink);
+    g.setFont(skin::monoFont(11.0f).boldened());
     g.drawText("POWER", r.withTop(r.getBottom() - kPowerCaptionH),
                juce::Justification::centredTop);
 
@@ -1366,7 +1287,7 @@ void ModeSwitch::paint(juce::Graphics& g) {
         return p;
     };
     auto caption = [&](int i, bool on) {
-        g.setColour(on ? sc.ink : sc.inkDim);
+        g.setColour(on ? accent_.contrasting() : sc.ink);
         g.setFont(skin::monoFont(11.0f));
         g.drawText(labels_[i], segBounds(i).withHeight(segH), juce::Justification::centred);
     };

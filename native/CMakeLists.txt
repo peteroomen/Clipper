@@ -196,6 +196,8 @@ if(CLIPPER_BUILD_SNAPSHOT_TOOL)
         juce::juce_gui_basics
         juce::juce_recommended_config_flags)
     target_include_directories(clipper_editor_snap PRIVATE src)
+    add_test(NAME clipper_editor_layout COMMAND clipper_editor_snap --check-layout)
+    add_test(NAME clipper_standalone_layout COMMAND clipper_editor_snap --check-layout --standalone)
 endif()
 
 # Use the JUCE objects already in Clipper's shared-code archive.

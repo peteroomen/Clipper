@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "ToneControls.h"
+#include "Hardware.h"
 
 #ifndef CLIPPER_GIT_HASH
 #define CLIPPER_GIT_HASH "dev"
@@ -8,24 +9,20 @@
 namespace clipper::native {
 
 namespace {
-constexpr int kMargin = 22;
-constexpr int kGap = 16;
+constexpr int kMargin = 18;
 // The gap BETWEEN chain units is wider than the general gap: a patch cable needs a
 // span to sag across, or it reads as a smudge between two touching boxes.
-constexpr int kChainGap = 40;
-constexpr int kTopBar = 66;
+constexpr int kChainGap = 34;
+constexpr int kTopBar = 70;
 constexpr int kInputW = 106;
-constexpr int kTrayW = 124;
-constexpr int kAmpMinW = 356;
+constexpr int kTrayW = 174;
+constexpr int kAmpMinW = 396;
 // A pedal card's width scales with its knob count (the phaser's one-knob face is
 // genuinely narrower — its morphology). Cards now ALWAYS take this width: they never
 // squeeze, because a crowded board scrolls instead of grinding its pedals into
 // slivers. That is the whole point of the viewport.
-constexpr int kPedalMaxW = 212;
-constexpr int kPedalMinW = 150;
-constexpr int kKnobCellW = 66;
-constexpr int kKnobCellH = 92;
-constexpr int kKnobCellMinH = 46;
+constexpr int kPedalMaxW = 222;
+constexpr int kPedalMinW = 180;
 constexpr int kMinWidth = 1040;
 constexpr int kMinHeight = 560;
 
@@ -50,7 +47,6 @@ constexpr int kFadeW = 34;
 constexpr int kCabChipH = 26;
 constexpr int kCabCaptionH = 13;
 constexpr int kCabNoteH = 26;
-constexpr int kCabChipMinW = 148;
 const juce::String kCabMenuClean = juce::String::fromUTF8("Clean 2\xc3\x97" "12");
 const juce::String kCabMenuBrit = juce::String::fromUTF8("Brit 4\xc3\x97" "12");
 const juce::String kCabMenuOrange = juce::String::fromUTF8("Orange 4\xc3\x97" "12");
@@ -59,6 +55,7 @@ int preferredPedalWidth(int type) {
     const int knobs = (int)pedalFace(type).knobs.size();
     // The GOLD box's engraved nameplate needs its tracking to breathe, so the plate
     // face is the one card that asks for more than the knob count implies.
+    if (type == PEDAL_EQ) return 338;
     if (pedalFace(type).layout == PedalFace::Layout::Plate) return 236;
     return juce::jlimit(kPedalMinW, kPedalMaxW, 46 + 56 * knobs);
 }
@@ -108,7 +105,7 @@ ClipperAudioProcessorEditor::ClipperAudioProcessorEditor(ClipperAudioProcessor& 
 
     // ---- INPUT ----------------------------------------------------------------
     knob(inputTrim_, inputTrimAttach_, pid::inputTrim, "Trim",
-         skin::accent(skin::AccentId::Twin));
+         hardware::amber);
 
     // ---- THE BOARD ------------------------------------------------------------
     // Cards are built from the processor's chain (see rebuildBoard); the gear tray
@@ -125,6 +122,7 @@ ClipperAudioProcessorEditor::ClipperAudioProcessorEditor(ClipperAudioProcessor& 
     // mouse (not just a trackpad) able to reach the far end of a long chain.
     boardView_.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
     boardView_.onScroll = [this] {
+        updateScrollButtons();
         // The boundary cables are drawn by the EDITOR but end inside the content, so
         // they have to be re-struck every time the content moves.
         repaint();
@@ -135,8 +133,27 @@ ClipperAudioProcessorEditor::ClipperAudioProcessorEditor(ClipperAudioProcessor& 
     addAndMakeVisible(boardView_);
     addAndMakeVisible(boardFade_);  // added AFTER the viewport, so it veils it
 
-    trayAdd_.setTint(skin::benchInkDim());
-    boardContent_.addAndMakeVisible(trayAdd_);
+    trayAdd_.setTint(hardware::amber);
+    addAndMakeVisible(trayAdd_);
+    addChildComponent(scrollBack_);
+    addChildComponent(scrollForward_);
+    scrollBack_.setTooltip("Scroll to earlier pedals");
+    scrollForward_.setTooltip("Scroll to later pedals");
+    scrollBack_.onClick = [this] {
+        boardView_.setViewPosition(juce::jmax(0, boardView_.getViewPositionX() - 246), 0);
+    };
+    scrollForward_.onClick = [this] {
+        boardView_.setViewPosition(juce::jmin(boardOverflow(), boardView_.getViewPositionX() + 246), 0);
+    };
+    for (auto& add : quickAdd_) boardContent_.addAndMakeVisible(add);
+    inputTrim_.showTrimDb();
+    trayAdd_.setTooltip("Browse available pedals");
+    cabChip_.setTooltip("Choose a speaker cabinet or load an impulse response");
+    themeChip_.setTooltip("Cycle between system, light and dark");
+    oversampleBox_.setTooltip("Higher oversampling reduces aliasing and uses more CPU");
+    for (juce::Component* control : std::initializer_list<juce::Component*>{
+             &bright_, &cab_, &power_, &chorusMode_, &mesaRectSw_, &mesaPowerSw_})
+        control->setMouseCursor(juce::MouseCursor::PointingHandCursor);
     trayAdd_.onClick = [this] { showTrayMenu(); };
 
     autoScroll_.onTick = [this] {
@@ -234,7 +251,7 @@ ClipperAudioProcessorEditor::ClipperAudioProcessorEditor(ClipperAudioProcessor& 
     };
     // The CAB / IR picker chip. Its label is the CURRENT cab (or the loaded IR's
     // file name), so the amp card always says which cabinet is in the room.
-    cabChip_.setTint(skin::inkDim);
+    cabChip_.setTint(hardware::ivory);
     addAndMakeVisible(cabChip_);
     cabChip_.onClick = [this] { showCabMenu(); };
 
@@ -271,11 +288,12 @@ ClipperAudioProcessorEditor::ClipperAudioProcessorEditor(ClipperAudioProcessor& 
 
     // The THEME override chip: Auto -> Light -> Dark -> Auto. Auto is the default
     // and follows the OS; the other two pin it. Not a parameter — see PluginEditor.h.
-    themeChip_.setTint(skin::inkDim);
+    themeChip_.setTint(skin::ink);
     themeChip_.setText(skin::themeModeName(themeMode_).toUpperCase());
     themeChip_.onClick = [this] { cycleTheme(); };
     addAndMakeVisible(themeChip_);
     if (proc_.wrapperType == juce::AudioProcessor::wrapperType_Standalone) {
+        bridgeChip_.setName("Bridge");
         bridgeChip_.setTint(skin::inkDim);
         bridgeChip_.onClick = [this] { showBridgeMenu(); };
         addAndMakeVisible(bridgeChip_);
@@ -287,9 +305,9 @@ ClipperAudioProcessorEditor::ClipperAudioProcessorEditor(ClipperAudioProcessor& 
         nullptr);
 
     // ---- build stamp ----------------------------------------------------------
-    buildStamp_.setText(juce::String("build ") + CLIPPER_GIT_HASH, juce::dontSendNotification);
+    buildStamp_.setTooltip(juce::String("Clipper build ") + CLIPPER_GIT_HASH);
     buildStamp_.setJustificationType(juce::Justification::centredRight);
-    buildStamp_.setColour(juce::Label::textColourId, skin::benchFaint());
+    buildStamp_.setColour(juce::Label::textColourId, skin::benchInkDim());
     buildStamp_.setFont(skin::monoFont(11.0f));
     addAndMakeVisible(buildStamp_);
 
@@ -302,11 +320,15 @@ ClipperAudioProcessorEditor::ClipperAudioProcessorEditor(ClipperAudioProcessor& 
 
     rebuildBoard();
     refreshFromState();  // pull face + toggle + dim states from the APVTS
-    startTimer(250);     // watch for board changes made outside this editor
+    proc_.takeInputPeak();
+    proc_.watchInput(true);
+    timerCallback();
+    startTimerHz(24);
 }
 
 ClipperAudioProcessorEditor::~ClipperAudioProcessorEditor() {
     bridge_.reset();
+    proc_.watchInput(false);
     stopTimer();
     autoScroll_.stopTimer();
     juce::Desktop::getInstance().removeDarkModeSettingListener(this);
@@ -341,14 +363,14 @@ void ClipperAudioProcessorEditor::setThemeMode(skin::ThemeMode m, bool persist) 
 // follows for free. Only ever runs on a flip, so the cost does not matter.
 void ClipperAudioProcessorEditor::applyTheme() {
     themeChip_.setText(skin::themeModeName(themeMode_).toUpperCase());
-    themeChip_.setTint(skin::inkDim);
-    trayAdd_.setTint(skin::benchInkDim());
-    buildStamp_.setColour(juce::Label::textColourId, skin::benchFaint());
+    themeChip_.setTint(skin::ink);
+    trayAdd_.setTint(hardware::amber);
+    buildStamp_.setColour(juce::Label::textColourId, skin::benchInkDim());
 
-    cabChip_.setTint(skin::inkDim);
-    inputTrim_.setAccent(skin::accent(skin::AccentId::Twin));
+    cabChip_.setTint(hardware::ivory);
+    inputTrim_.setAccent(hardware::amber);
     for (NeuKnob* k : {&volume_, &bass_, &middle_, &treble_, &presence_, &master_, &gain_,
-                       &reverb_, &modSpeed_, &modDepth_})
+                       &reverb_, &modSpeed_, &modDepth_, &fac_, &mesaMode_, &champVol_})
         k->setScheme(skin::benchScheme());
     // The INPUT card is a dark island in both themes (like the pedals), so its knob
     // keeps the pinned-dark scheme; only its accent follows the theme.
@@ -371,6 +393,19 @@ void ClipperAudioProcessorEditor::refreshFromState() {
 }
 
 void ClipperAudioProcessorEditor::timerCallback() {
+    const auto db = juce::Decibels::gainToDecibels(proc_.takeInputPeak(), -60.0f);
+    const int lit = juce::jmax(litSegments_ - 1, juce::jlimit(0, 24, (int)std::ceil((db + 48) / 2)));
+    const int hold = db >= 0 ? 24 : juce::jmax(0, overloadTicks_ - 1);
+    if (lit != litSegments_ || (hold > 0) != (overloadTicks_ > 0)) repaint(meter_);
+    litSegments_ = lit;
+    overloadTicks_ = hold;
+
+    refreshTick_ = (refreshTick_ + 1) % 6;
+    if (refreshTick_ != 1) return;
+    const double rate = proc_.getSampleRate();
+    buildStamp_.setText(rate > 0 ? juce::String(rate / 1000, 1) + " kHz   /   "
+                                   + juce::String(proc_.getLatencySamples()) + " samples latency"
+                                 : "Waiting for host", juce::dontSendNotification);
     // The board can change under us: a host session load, or a preset switch. The
     // version counter makes that cheap to notice.
     if (boardVersion_ != proc_.chainVersion()) {
@@ -470,7 +505,8 @@ void ClipperAudioProcessorEditor::showCabMenu() {
                      ? juce::String::fromUTF8("Load another IR\xe2\x80\xa6")
                      : juce::String::fromUTF8("Load IR\xe2\x80\xa6"));
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&cabChip_),
-                    [this](int result) {
+                    [this, self = juce::Component::SafePointer<ClipperAudioProcessorEditor>(this)](int result) {
+                        if (!self) return;
                         if (result == 1) proc_.setCabChoice(CAB_CLEAN212);
                         else if (result == 2) proc_.setCabChoice(CAB_BRIT412);
                         else if (result == 3) proc_.setCabChoice(CAB_CUSTOM);
@@ -521,10 +557,26 @@ void ClipperAudioProcessorEditor::rebuildBoard() {
             repaint();
         };
     }
+    // Offer three instant inserts in unused board space. The full menu
+    // remains reachable in the toolbar, even while scrolled.
+    int q = 0;
+    for (int type : {PEDAL_TS, PEDAL_CHORUS, PEDAL_DELAY, PEDAL_MUFF, PEDAL_GATE, PEDAL_COMP}) {
+        if (std::find(chain.begin(), chain.end(), type) != chain.end()) continue;
+        auto& add = quickAdd_[q++];
+        add.setText(juce::String("+  ") + pedalFace(type).wordmark);
+        add.setTint(skin::accent(pedalFace(type).accent).withBrightness(1.0f)
+                    .interpolatedWith(hardware::ivory, 0.3f));
+        add.setTooltip(pedalMenuLabel(type));
+        add.onClick = [this, type] { addPedal(type); };
+        if (q == 3) break;
+    }
+    while (q < 3) quickAdd_[q++].onClick = nullptr;
     // Every type already on the board is unavailable to add.
     trayAdd_.setChipEnabled((int)chain.size() < kMaxChain);
     boardVersion_ = proc_.chainVersion();
     layoutBoardContent();
+    if (revealLast_) setBoardScroll(1.0);
+    revealLast_ = false;
 }
 
 int ClipperAudioProcessorEditor::boardOverflow() const {
@@ -544,36 +596,43 @@ void ClipperAudioProcessorEditor::setBoardScroll(double proportion) {
 // Lay the chain out INSIDE the scrolled content, at each card's full width — no
 // squeeze. The content is as wide as the chain needs (or the viewport, whichever is
 // larger, so the rail always reaches both edges) and the viewport does the rest.
+void ClipperAudioProcessorEditor::updateScrollButtons() {
+    const int hidden = boardOverflow();
+    const int pos = boardView_.getViewPositionX();
+    scrollBack_.setVisible(hidden > 0);
+    scrollForward_.setVisible(hidden > 0);
+    scrollBack_.setChipEnabled(pos > 0);
+    scrollForward_.setChipEnabled(pos < hidden);
+}
+
 void ClipperAudioProcessorEditor::layoutBoardContent() {
     const int visW = juce::jmax(0, boardView_.getWidth());
-    int need = 2 * kRailPad + kTrayW + kChainGap * cards_.size();
+    int need = 2 * kRailPad + kChainGap * juce::jmax(0, cards_.size() - 1);
     for (auto* c : cards_) need += preferredPedalWidth(c->type());
-
-    // Reserve the scrollbar strip only when it will actually be there, so a board
-    // that fits gets the full height for its cards.
-    const bool overflows = need > visW;
-    const int visH = juce::jmax(0, boardView_.getHeight() - (overflows ? kScrollBarH : 0));
+    const bool quick = visW >= need + kTrayW + kChainGap && quickAdd_[2].onClick;
+    if (quick) need += kTrayW + kChainGap;
+    const int visH = juce::jmax(0, boardView_.getHeight() - (need > visW ? kScrollBarH : 0));
     boardContent_.setSize(juce::jmax(need, visW), visH);
-
     const int cardH = juce::jmax(40, visH - kRailLip);
-    auto row = juce::Rectangle<int>(kRailPad, 0, boardContent_.getWidth() - 2 * kRailPad,
-                                    cardH);
+    int x = kRailPad + juce::jmax(0, visW - need) / 2;
     for (auto* card : cards_) {
-        card->setBounds(row.removeFromLeft(preferredPedalWidth(card->type())));
-        row.removeFromLeft(kChainGap);
+        const int width = preferredPedalWidth(card->type());
+        card->setBounds(x, 0, width, cardH);
+        x += width + kChainGap;
     }
-    // The tray sits in the chain but ABOVE the jack line, so the cable running from
-    // the last pedal to the amp passes cleanly beneath it.
-    auto tray = row.removeFromLeft(kTrayW);
-    trayAdd_.setBounds(tray.getX(), tray.getY() + (int)(cardH * 0.42) - 74,
-                       tray.getWidth(), 42);
+    quickPanel_ = quick ? juce::Rectangle<int>(x, 10, kTrayW, 150) : juce::Rectangle<int>();
+    int y = quickPanel_.getY() + 34;
+    for (auto& add : quickAdd_) {
+        add.setVisible(quick);
+        add.setBounds(x + 12, y, kTrayW - 24, 32);
+        y += 35;
+    }
 
-    // Keep the scroll position legal after a remove (the content may have shrunk out
-    // from under it) and refresh the edge veils.
     const int hidden = boardOverflow();
     if (boardView_.getViewPositionX() > hidden) boardView_.setViewPosition(hidden, 0);
     boardFade_.setEdges(hidden > 0 && boardView_.getViewPositionX() > 0,
                         hidden > 0 && boardView_.getViewPositionX() < hidden);
+    updateScrollButtons();
     boardContent_.repaint();
 }
 
@@ -605,10 +664,9 @@ void ClipperAudioProcessorEditor::showTrayMenu() {
     }
     // The tuner is display-only and has no native implementation yet — say so
     // rather than offer a pedal that would do nothing.
-    m.addSectionHeader("Not yet native");
-    m.addItem(100, "Chromatic tuner (web only)", false, false);
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&trayAdd_),
-                    [this](int result) {
+                    [this, self = juce::Component::SafePointer<ClipperAudioProcessorEditor>(this)](int result) {
+                        if (!self) return;
                         if (result > 0 && result <= PEDAL_TYPE_COUNT) addPedal(result - 1);
                     });
 }
@@ -617,6 +675,7 @@ void ClipperAudioProcessorEditor::addPedal(int type) {
     std::vector<int> chain = proc_.chainOrder();
     for (int have : chain)
         if (have == type) return;  // already on the board
+    revealLast_ = true;
     chain.push_back(type);
     proc_.setChainOrder(chain);
     // A pedal dropped on the board arrives ENGAGED, like the web's makePedal().
@@ -938,7 +997,7 @@ void ClipperAudioProcessorEditor::updateEnablement() {
     // block is the editor's business.
     const bool ampOn = proc_.apvts.getParameter(pid::ampOn)->getValue() >= 0.5f;
     for (NeuKnob* k : {&volume_, &bass_, &middle_, &treble_, &presence_, &master_, &gain_,
-                       &reverb_, &modSpeed_, &modDepth_})
+                       &reverb_, &modSpeed_, &modDepth_, &fac_, &mesaMode_, &champVol_})
         k->setDimmed(!ampOn);
 }
 
@@ -946,237 +1005,158 @@ void ClipperAudioProcessorEditor::updateEnablement() {
 // Layout
 // ---------------------------------------------------------------------------
 void ClipperAudioProcessorEditor::resized() {
-    auto r = getLocalBounds().reduced(kMargin);
-
-    // Top bar: title left; theme chip + amp-voice + oversample pills right.
-    auto top = r.removeFromTop(kTopBar);
-    bridgeChip_.setBounds(kMargin + 180, top.getY() + 22, 152, 34);
-    {
-        auto rightPills = top.removeFromRight(juce::jmin(470, top.getWidth()));
-        auto theme = rightPills.removeFromLeft(102);
-        auto voice = rightPills.removeFromLeft(184);
-        auto os = rightPills;
-        themeChip_.setBounds(theme.withTrimmedTop(22).withHeight(34).reduced(4, 0));
-        ampVoiceBox_.setBounds(voice.withTrimmedTop(22).withHeight(34).reduced(4, 0));
-        oversampleBox_.setBounds(os.withTrimmedTop(22).withHeight(34).reduced(4, 0));
-    }
-
-    r.removeFromTop(6);
-    buildStamp_.setBounds(getWidth() - 240 - kMargin, getHeight() - 20, 240, 16);
-    auto row = r;
-    row.removeFromBottom(18);  // reserve for the build-stamp line
-
-    // ---- the LEFT-TO-RIGHT signal chain --------------------------------------
-    // INPUT (fixed) · [ the scrolling board: pedal cards · gear tray ] · AMP (fixed).
-    // The two fixed cards are carved off first and the viewport simply takes what is
-    // left, so the ends of the signal path never move however long the chain gets.
+    auto r = getLocalBounds().reduced(kMargin, 0);
+    auto top = r.removeFromTop(kTopBar).withTrimmedTop(25).withHeight(34);
+    themeChip_.setBounds(top.removeFromRight(88));
+    top.removeFromRight(14);
+    oversampleBox_.setBounds(top.removeFromRight(104));
+    top.removeFromRight(14);
+    ampVoiceBox_.setBounds(top.removeFromRight(202));
+    // Reserve the space between board navigation and the voice selector.
+    bridgeChip_.setBounds(ampVoiceBox_.getX() - 138, 25, 128, 34);
+    trayAdd_.setBounds(kMargin + 202, 18, 146, 36);
+    scrollBack_.setBounds(trayAdd_.getRight() + 12, 18, 36, 36);
+    scrollForward_.setBounds(scrollBack_.getRight() + 3, 18, 36, 36);
+    buildStamp_.setBounds(r.removeFromBottom(32).removeFromRight(280));
+    r.removeFromTop(16);
+    auto row = r.withSizeKeepingCentre(r.getWidth(), juce::jmin(670, r.getHeight()));
     cardInput_ = row.removeFromLeft(kInputW);
     row.removeFromLeft(kChainGap);
-    cardAmp_ = row.removeFromRight(juce::jmax(kAmpMinW, row.getWidth() / 3));
+    cardAmp_ = row.removeFromRight(juce::jlimit(kAmpMinW, 570, row.getWidth() * 37 / 100));
     row.removeFromRight(kChainGap);
-
     boardView_.setBounds(row);
     boardFade_.setBounds(row);
     layoutBoardContent();
 
-    // INPUT card: one knob, dead-centred in the card (header floats at the top).
-    {
-        int cw = juce::jmin(kKnobCellW + 6, cardInput_.getWidth() - 12);
-        inputTrim_.setBounds(cardInput_.withSizeKeepingCentre(cw, kKnobCellH));
-    }
-
+    auto strip = cardInput_.reduced(14, 18);
+    strip.removeFromTop(40);
+    inputTrim_.setBounds(strip.removeFromBottom(108));
+    meter_ = strip.reduced(2, 12);
     layoutAmpCard(cardAmp_);
 }
 
 void ClipperAudioProcessorEditor::layoutAmpCard(juce::Rectangle<int> card) {
-    auto in = card.reduced(20);
-    in.removeFromTop(56);  // eyebrow + wordmark header stays at top
+    auto panel = card.reduced(15, 11);
+    const int count = (int)ampPrimaryKnobs_.size();
+    const bool single = count <= 5 && !showMode_;
+    const int headHeight = single ? panel.getHeight() * 38 / 100 : panel.getHeight() / 5;
+    grille_ = panel.removeFromTop(headHeight);
+    panel.removeFromTop(8);
 
-    // The Bright/Cab/Power cluster. Its width is no longer a guess: each widget
-    // reports what its own SHADOWS need (visual pass 3 — pass 2 fixed the cluster's
-    // height and left the width at a third of the card, which gave the power control
-    // ~50 px for a 46 px rocker and sliced its cast shadow and the jewel's halo off
-    // at the component's right edge). It still gives ground on a narrow card, but
-    // proportionally, so no one widget is the one that gets clipped.
-    const int leverW = LeverToggle::preferredWidth();
-    const int powerW = PowerControl::preferredWidth();
-    const int clusterWant = (showBright_ ? 2 * leverW : leverW) + powerW;
-    // The cluster's HEIGHT comes from the power control's real anatomy (glow
-    // head-room + jewel + full 46x64 rocker + caption) — the old max(cellH, 84)
-    // squished the rocker to a sliver and clipped the jewel's halo square.
-    const int clusterH = PowerControl::preferredHeight();
-    auto cluster = in.removeFromRight(
-        juce::jlimit(powerW, clusterWant, juce::jmax(powerW, in.getWidth() / 2)));
-    in.removeFromRight(kGap);
-    auto knobArea = in;
-    const int nPrimary = (int)ampPrimaryKnobs_.size();
-    // Switches get their OWN row beneath the knobs rather than a cell in the knob
-    // grid: a segment needs the web's 78 px to print "Silicon" or "Spongy", where a
-    // knob cell can be as little as 52 px. Squeezed into the grid they truncated to
-    // "Silic…", wrapped one-per-row and collided with the cab chip.
-    const bool hasSwitchRow = !ampPrimarySwitches_.empty();
-    // Columns come from a MINIMUM cell width, not the preferred one: dividing by the
-    // preferred 66 px sat on a knife edge (a 131 px area gave ONE column, five rows,
-    // and the block then ran off the bottom of the card). Cells then shrink to fit
-    // the columns actually chosen.
-    const int perRow = juce::jlimit(1, juce::jmax(1, nPrimary), knobArea.getWidth() / 52);
-    const int cellW = juce::jmin(kKnobCellW, knobArea.getWidth() / juce::jmax(1, perRow));
-    const int rows = (nPrimary + perRow - 1) / juce::jmax(1, perRow);
+    // A fixed service strip prevents long IR names and missing-file notices
+    // from competing with the voice-specific tone controls.
+    auto bottom = panel.removeFromBottom(juce::jmax(126, PowerControl::preferredHeight() + 6));
+    panelDivider_ = bottom.getY();
+    power_.setBounds(bottom.removeFromRight(PowerControl::preferredWidth()).withSizeKeepingCentre(
+        PowerControl::preferredWidth(), PowerControl::preferredHeight()));
+    auto lever = [&](LeverToggle& toggle) {
+        const int w = LeverToggle::preferredWidth() + 4;
+        toggle.setBounds(bottom.removeFromRight(w).withSizeKeepingCentre(w, 78).translated(0, 14));
+    };
+    lever(cab_);
+    if (showBright_) lever(bright_);
+    bottom.reduce(6, 0);
+    auto ir = bottom.withSizeKeepingCentre(bottom.getWidth(), 54 + (cabNote_.isEmpty() ? 0 : kCabNoteH));
+    cabChipCaption_ = ir.removeFromTop(kCabCaptionH + 4);
+    cabChip_.setBounds(ir.removeFromTop(kCabChipH + 8));
+    cabNoteBox_ = ir;
 
-    // Total control-block height (primary rows + optional modulation row), then
-    // vertically centre the block in the body so the card isn't top-heavy.
-    //
-    // The modulation row needs a REAL gap, not a hairline: its knobs draw a value
-    // arc that floats outside the knob body, right up to the top of their cell, and
-    // the divider line used to be drawn at that same y — so the arcs (and the mode
-    // switch, which was deliberately nudged 4 px above the row) crossed it. The gap
-    // is now wide enough to hold the divider in its MIDDLE, clear of both rows.
-    const int modGap = 40;
-    const bool hasMod = !ampModKnobs_.empty();
-    // The cell HEIGHT adapts: a narrow amp card wraps its tone knobs onto more rows,
-    // and at a small window those rows must still fit INSIDE the card. Previously
-    // they simply ran off the bottom (and the last row collided with the mod row).
-    const int totalRows = rows + (hasMod ? 1 : 0) + (hasSwitchRow ? 1 : 0);
-    const int spacing = (rows - 1) * 6 + (hasMod ? modGap : 0) + (hasSwitchRow ? 8 : 0);
-    const int cellH = juce::jlimit(kKnobCellMinH, kKnobCellH,
-                                   (knobArea.getHeight() - spacing) /
-                                       juce::jmax(1, totalRows));
-    int blockH = rows * cellH + (rows - 1) * 6;
-    if (hasSwitchRow) blockH += 8 + cellH;
-    if (hasMod) blockH += modGap + cellH;
-    int startY = knobArea.getY() + juce::jmax(0, (knobArea.getHeight() - blockH) / 2);
-
-    int x = knobArea.getX();
-    int y = startY;
-    int col = 0;
-    for (NeuKnob* k : ampPrimaryKnobs_) {
-        if (col == perRow) {
-            col = 0;
-            x = knobArea.getX();
-            y += cellH + 6;
-        }
-        k->setBounds(x, y, cellW, cellH);
-        x += cellW;
-        ++col;
-    }
-    int primaryBottom = startY + rows * cellH + (rows - 1) * 6;
-
-    // The switch row: left-aligned under the knobs, each switch at its own
-    // preferred width so its labels are never clipped.
-    if (hasSwitchRow) {
-        const int swY = primaryBottom + 8;
-        int sx = knobArea.getX();
-        for (ModeSwitch* sw : ampPrimarySwitches_) {
-            const int w = ModeSwitch::preferredWidth();
-            sw->setBounds(sx, swY, w, cellH);
-            sx += w + 8;
-        }
-        primaryBottom = swY + cellH;
-    }
-
-    // Right cluster (Bright?/Cab/Power) aligned with the FIRST primary knob row.
-    // The levers' visual weight sits in their top 70 px; the power control needs
-    // its full anatomy height (see clusterH above).
-    const juce::Rectangle<int> clusterBox = cluster.withY(startY).withHeight(clusterH);
-    {
-        auto c = cluster.withY(startY).withHeight(clusterH);
-        // Each slot is exactly its widget's preferred width, scaled together if the
-        // card could not give the cluster all of it — so a squeeze never lands
-        // entirely on the power control the way a fixed third-of-the-card did.
-        const float k = juce::jmin(1.0f, (float)c.getWidth() / (float)clusterWant);
-        const int lw = juce::jmax(24, (int)(leverW * k));
-        // The power jewel sits glowSpread(16) below its bounds top (halo head-room);
-        // the web aligns the toggle slots' tops with the JEWEL, so the levers drop
-        // by the same amount.
-        const int leverDrop = (int)skin::glowSpread(16.0f);
-        if (showBright_) bright_.setBounds(c.removeFromLeft(lw).withTrimmedTop(leverDrop));
-        cab_.setBounds(c.removeFromLeft(lw).withTrimmedTop(leverDrop));
-        power_.setBounds(c);
-    }
-
-    // Modulation sub-row (Chorus/Tremolo): a divider centred in its own gap, then
-    // the caption + speed/depth (+ the mode switch), all strictly BELOW the line.
     ampModRowCaption_ = {};
-    ampModDividerY_ = 0;
-    if (hasMod) {
-        const int rowY = primaryBottom + modGap;
-        ampModDividerY_ = primaryBottom + modGap / 2;  // the line's own band
-        int cx = knobArea.getX();
-        // The caption sits beside the knobs, vertically centred on the row — it no
-        // longer straddles the divider.
-        ampModRowCaption_ = juce::Rectangle<int>(cx, rowY, 72, cellH);
-        cx += 76;
-        for (NeuKnob* k : ampModKnobs_) {
-            k->setBounds(cx, rowY, cellW, cellH);
-            cx += cellW + 4;
-        }
-        // The mode switch starts ON the row line (never above it) and is never
-        // taller than the row, so it cannot reach back over the divider. Its width
-        // is the web segment plus the active segment's cast-shadow head-room.
-        if (showMode_)
-            chorusMode_.setBounds(cx + 10, rowY, ModeSwitch::preferredWidth(), cellH);
+    if (showMode_) {
+        auto mod = panel.removeFromBottom(panel.getHeight() / 2);
+        ampModDividerY_ = mod.getY();
+        const int h = juce::jmin(100, mod.getHeight() - 8);
+        const int w = ModeSwitch::preferredWidth();
+        chorusMode_.setBounds(mod.removeFromRight(w).withSizeKeepingCentre(w, h));
+        const int cell = juce::jmin(92, (mod.getWidth() - 82) / 2);
+        for (auto it = ampModKnobs_.rbegin(); it != ampModKnobs_.rend(); ++it)
+            (*it)->setBounds(mod.removeFromRight(cell).withSizeKeepingCentre(cell - 2, h));
+        ampModRowCaption_ = mod.reduced(4, 0);
     }
 
-    // ---- the CAB / IR picker, directly under the Cab lever -------------------
-    // It sits in the cluster's column (that is where the CAB lever is), but it is
-    // allowed to reach LEFT for a legible width, because a chip that says "TWEED
-    // 1X12 CONE B" is useless clipped to the 70 px a squeezed cluster gets. It can
-    // never cross the modulation divider: on a small window that line is the only
-    // thing below the cluster, and the chip going under it would read as belonging
-    // to the tremolo row.
-    {
-        const bool hasNote = cabNote_.isNotEmpty();
-        const int need = kCabCaptionH + kCabChipH + (hasNote ? kCabNoteH : 0);
-        const int limit = (hasMod && ampModDividerY_ > 0) ? ampModDividerY_ - 8
-                                                          : knobArea.getBottom();
-        int top = clusterBox.getBottom() + 12;
-        if (top + need > limit) top = juce::jmax(clusterBox.getBottom() + 4, limit - need);
-
-        const int chipW = juce::jmax(clusterBox.getWidth(), kCabChipMinW);
-        const int chipX = juce::jmax(knobArea.getX(), clusterBox.getRight() - chipW);
-        const int w = clusterBox.getRight() - chipX;
-
-        cabChipCaption_ = {chipX, top, w, kCabCaptionH};
-        cabChip_.setBounds(chipX, top + kCabCaptionH, w, kCabChipH);
-        cabNoteBox_ = hasNote ? juce::Rectangle<int>(chipX, top + kCabCaptionH + kCabChipH + 2,
-                                                     w, kCabNoteH)
-                              : juce::Rectangle<int>();
-        // Below the card entirely (a pathologically short window) — hide rather
-        // than paint the chip over the build stamp.
-        cabChip_.setVisible(cabChip_.getBounds().getBottom() <= knobArea.getBottom() + 6);
+    // Two rows for six or more knobs. The Rectifier's selector pair fills
+    // the last two cells of the second row.
+    const int rows = count > 5 ? 2 : 1;
+    const int rowH = panel.getHeight() / rows;
+    const int first = (count + rows - 1) / rows;
+    int index = 0;
+    for (int row = 0; row < rows; ++row) {
+        const int n = row == 0 ? first : count - index;
+        const int cells = n + (row == 1 ? (int)ampPrimarySwitches_.size() : 0);
+        const int width = panel.getWidth() / juce::jmax(1, cells);
+        const int h = juce::jmin(count <= 2 ? 156 : 114, rowH - 6);
+        auto strip = panel.removeFromTop(rowH);
+        for (int i = 0; i < n; ++i)
+            ampPrimaryKnobs_[(size_t)index++]->setBounds(
+                strip.removeFromLeft(width).withSizeKeepingCentre(width - 4, h));
+        if (row == 1)
+            for (auto* sw : ampPrimarySwitches_)
+                sw->setBounds(strip.removeFromLeft(width).withSizeKeepingCentre(width, juce::jmin(h, 84)));
     }
 }
 
-// ---------------------------------------------------------------------------
-// Paint
-// ---------------------------------------------------------------------------
+void ClipperAudioProcessorEditor::paintMeter(juce::Graphics& g) {
+    g.setFont(skin::monoFont(11));
+    g.setColour(juce::Colour(0xff101113));
+    g.fillRect(meter_);
+    g.setColour(juce::Colour(0x38ffffff));
+    g.drawRect(meter_, 1);
+    auto scale = meter_.toFloat().reduced(9, 12);
+    float step = scale.getHeight() / 24;
+    for (int i = 0; i < 24; ++i) {
+        const auto lamp = juce::Colour(i < 18 ? 0xff7aefbb : i < 22 ? 0xffffbd4a : 0xffff6246);
+        const float y = scale.getY() + step * (i == 23 ? 24 : i);
+        g.setColour(lamp.withAlpha(i < litSegments_ || (i == 23 && overloadTicks_) ? 1.f : 0.18f));
+        g.fillRoundedRectangle(scale.getX(), scale.getBottom() - step * (i + 1) + 1,
+                               26, step - 2, 1);
+        if (i % 3 == 0 || i == 23) {
+            g.setColour(skin::ink);
+            g.drawText(juce::String(i == 23 ? -48 : -2 * i),
+                       juce::Rectangle<float>(scale.getRight() - 24, y - 7, 24, 14),
+                       juce::Justification::centredRight);
+        }
+    }
+}
+
 void ClipperAudioProcessorEditor::paint(juce::Graphics& g) {
-    // The light porcelain bench (a soft vertical lift).
-    juce::ColourGradient bench(skin::ground().brighter(0.035f), getWidth() * 0.5f, 0.0f,
-                               skin::groundDeep(), getWidth() * 0.5f, (float)getHeight(),
-                               false);
-    g.setGradientFill(bench);
-    g.fillRect(getLocalBounds());
+    // The opaque meter updates at 24 Hz. Skip all cabinet shadows and
+    // textures on a meter-only repaint.
+    if (meter_.contains(g.getClipBounds())) {
+        paintMeter(g);
+        return;
+    }
 
-    // Title wordmark.
-    g.setColour(skin::benchInkDim());
-    g.setFont(skin::wordmarkFont(30.0f));
-    g.drawText("CLIPPER", kMargin, kMargin - 2, 320, 40, juce::Justification::centredLeft);
-    g.setColour(skin::benchFaint());
-    g.setFont(skin::monoFont(10.5f));
-    g.drawText(juce::String::fromUTF8("GUITAR RIG · NATIVE"), kMargin, kMargin + 34, 320,
-               14, juce::Justification::centredLeft);
-
-    // Pill captions.
-    auto pillCaption = [&](juce::Component& box, const juce::String& text) {
-        g.setColour(skin::benchInkDim());
-        g.setFont(skin::monoFont(10.0f));
-        g.drawText(text, box.getX(), box.getY() - 16, box.getWidth(), 14,
-                   juce::Justification::centredLeft);
+    auto bounds = getLocalBounds().toFloat();
+    hardware::shade(g, bounds, skin::ground(), skin::groundDeep(), 0);
+    hardware::grain(g, bounds, 0, 0.09f);
+    auto bar = bounds.removeFromTop(kTopBar);
+    hardware::shade(g, bar, juce::Colour(0xff323438), juce::Colour(0xff141518), 0);
+    hardware::grain(g, bar, 0, 0.04f);
+    g.setColour(juce::Colour(0xff090a0b));
+    g.fillRect(0, kTopBar - 2, getWidth(), 2);
+    g.setColour(hardware::amber);
+    for (int i = 0; i < 5; ++i) {
+        float x = (float)kMargin + 5 + 7 * i;
+        float half = i == 2 ? 16.f : i % 2 ? 10.f : 5.f;
+        g.drawLine(x - half * 0.24f, 35 + half, x + half * 0.24f, 35 - half, 4);
+    }
+    g.setColour(hardware::ivory);
+    g.setFont(skin::wordmarkFont(33).italicised().withHorizontalScale(0.94f));
+    g.drawText("CLIPPER", kMargin + 46, 13, 145, 44, juce::Justification::centredLeft);
+    auto caption = [&](juce::Component& box, const juce::String& text) {
+        g.setColour(juce::Colour(0xffc7c6c4));
+        g.setFont(skin::monoFont(11.5f));
+        g.drawText(text, box.getX() + 3, 8, box.getWidth(), 15, juce::Justification::centredLeft);
     };
-    pillCaption(themeChip_, "THEME");
-    pillCaption(ampVoiceBox_, "AMP VOICE");
-    pillCaption(oversampleBox_, "OVERSAMPLE");
+    caption(themeChip_, "THEME");
+    caption(ampVoiceBox_, "AMP VOICE");
+    caption(oversampleBox_, "OVERSAMPLING");
+
+    g.setColour(skin::benchInk().withAlpha(0.8f));
+    g.setFont(skin::monoFont(11.5f));
+    g.drawText(juce::String(cards_.size()) + (cards_.size() == 1 ? " PEDAL" : " PEDALS") +
+               "    /    Drag grip to reorder    /    Double-click a knob to reset",
+               kMargin, getHeight() - 32, 620, 32, juce::Justification::centredLeft);
 
     // ---- THE TWO BOUNDARY PATCH CABLES ----------------------------------------
     // Cables between pedals live inside the viewport and scroll with them (see
@@ -1232,41 +1212,49 @@ void ClipperAudioProcessorEditor::paint(juce::Graphics& g) {
     // resolves the light token context — the dark pinning is .pedal-scoped. The
     // wordmark takes the amp accent (the JCM/Twin/AC30 winks); Clean 120's
     // wordmark is plain ink, exactly like the web default .amp-name.
-    auto drawCard = [&](juce::Rectangle<int> card, const juce::String& eyebrow,
-                        const juce::String& wordmark, juce::Colour accent, float wordSize) {
-        if (card.isEmpty()) return;
-        const skin::Scheme& sc = skin::benchScheme();
-        skin::drawBenchCard(g, card.toFloat(), 26.0f);
-        auto head = card.reduced(18, 14);
-        g.setColour(sc.inkFaint);
-        g.setFont(skin::monoFont(9.5f));
-        g.drawText(eyebrow.toUpperCase(), head.getX(), head.getY(), head.getWidth(), 14,
-                   juce::Justification::centredLeft);
-        g.setColour(accent);
-        g.setFont(skin::wordmarkFont(wordSize));
-        g.drawText(wordmark, head.getX(), head.getY() + 14, head.getWidth(),
-                   (int)wordSize + 6, juce::Justification::centredLeft);
-    };
-
-    // INPUT card (neutral, centred header) + its out jack.
     if (!cardInput_.isEmpty()) {
-        skin::drawChassisCard(g, cardInput_.toFloat(), 24.0f);
-        auto head = cardInput_.reduced(14, 14);
-        g.setColour(skin::inkFaint);
-        g.setFont(skin::monoFont(9.5f));
-        g.drawText("TRIM", head.getX(), head.getY(), head.getWidth(), 14,
-                   juce::Justification::centred);
-        g.setColour(skin::ink);
-        g.setFont(skin::wordmarkFont(21.0f));
-        g.drawText("Input", head.getX(), head.getY() + 14, head.getWidth(), 26,
-                   juce::Justification::centred);
-        skin::drawJack(g, {(float)cardInput_.getRight(),
-                           (float)cardInput_.getY() + cardInput_.getHeight() * 0.42f},
-                       16.0f);
+        auto input = cardInput_.toFloat();
+        skin::drawChassisCard(g, input, 13);
+        hardware::grain(g, input, 13, 0.065f);
+        hardware::screw(g, input.getX() + 13, input.getY() + 14);
+        hardware::screw(g, input.getRight() - 13, input.getY() + 14);
+        g.setColour(hardware::ivory);
+        g.setFont(skin::wordmarkFont(19));
+        g.drawText("INPUT", cardInput_.withHeight(46), juce::Justification::centred);
+        g.setColour(skin::inkDim);
+        g.setFont(skin::monoFont(11));
+        g.drawText("dBFS", cardInput_.withTrimmedTop(38).withHeight(17), juce::Justification::centred);
+        paintMeter(g);
+        skin::drawJack(g, {input.getRight(), input.getY() + input.getHeight() * 0.42f}, 16);
     }
 
-    drawCard(cardAmp_, ampEyebrow_, ampWordmark_,
-             ampModel_ == 0 ? skin::benchScheme().ink : ampAccent_, 26.0f);
+    auto shell = cardAmp_.toFloat();
+    skin::drawBenchCard(g, shell, 15);
+    hardware::grain(g, shell, 15, 0.055f);
+    g.setColour(juce::Colour(0xff161719));
+    g.drawRoundedRectangle(shell.reduced(3), 13, 6);
+    g.setColour(juce::Colour(0xff987749));
+    g.drawRoundedRectangle(shell.reduced(6), 10, 1.5f);
+    auto cloth = grille_.toFloat();
+    hardware::grille(g, cloth, ampAccent_);
+    for (float x : {cloth.getX() + 13, cloth.getRight() - 13})
+        for (float y : {cloth.getY() + 13, cloth.getBottom() - 13})
+            hardware::screw(g, x, y);
+
+    const float height = juce::jmin(52.f, cloth.getHeight() * 0.5f);
+    auto badge = cloth.reduced(24, 0).withSizeKeepingCentre(cloth.getWidth() - 48, height)
+                      .translated(0, -8);
+    g.setFont(skin::serifFont(height).boldened().italicised());
+    g.setColour(juce::Colours::black);
+    g.drawText(ampWordmark_, badge.translated(1, 3), juce::Justification::centred);
+    g.setColour(hardware::ivory);
+    g.drawText(ampWordmark_, badge, juce::Justification::centred);
+    g.setFont(skin::monoFont(11.5f).boldened());
+    g.setColour(juce::Colour(0xffe4c891));
+    g.drawText(ampEyebrow_.toUpperCase(), badge.withY(badge.getBottom()).withHeight(16),
+               juce::Justification::centred);
+    g.setColour(skin::benchInk().withAlpha(0.26f));
+    g.drawHorizontalLine(panelDivider_, cloth.getX(), cloth.getRight());
     if (!cardAmp_.isEmpty())
         skin::drawJack(g, {(float)cardAmp_.getX(),
                            (float)cardAmp_.getY() + cardAmp_.getHeight() * 0.42f},
@@ -1277,15 +1265,15 @@ void ClipperAudioProcessorEditor::paint(juce::Graphics& g) {
     // token scheme (light porcelain or dark bench) rather than the chip's chassis.
     if (cabChip_.isVisible() && !cabChipCaption_.isEmpty()) {
         const skin::Scheme& sc = skin::benchScheme();
-        g.setColour(sc.inkFaint);
-        g.setFont(skin::monoFont(10.0f));
-        g.drawText("CAB IR", cabChipCaption_, juce::Justification::centredLeft);
+        g.setColour(sc.ink);
+        g.setFont(skin::monoFont(11.5f).boldened());
+        g.drawText("SPEAKER CABINET", cabChipCaption_, juce::Justification::centredLeft);
         if (!cabNoteBox_.isEmpty() && cabNote_.isNotEmpty()) {
             // The error / fallback surface: a missing IR, an unreadable file, a
             // truncated upload. Amber-ish (the amp accent reads as "this is about
             // your amp"), two lines, never a dialog.
-            g.setColour(ampAccent_.withAlpha(0.92f));
-            g.setFont(skin::monoFont(9.5f));
+            g.setColour(sc.ink);
+            g.setFont(skin::monoFont(11.5f));
             g.drawFittedText(cabNote_, cabNoteBox_, juce::Justification::topLeft, 2);
         }
     }
@@ -1299,7 +1287,7 @@ void ClipperAudioProcessorEditor::paint(juce::Graphics& g) {
         g.setColour(sc.shDarker);  // .amp-chorus border-top on the light panel
         g.drawLine((float)cap.getX(), (float)ampModDividerY_,
                    (float)cardAmp_.getRight() - 24, (float)ampModDividerY_, 1.0f);
-        g.setColour(sc.inkFaint);
+        g.setColour(sc.inkDim);
         g.setFont(skin::wordmarkFont(15.0f));
         g.drawText(modCaption_.toUpperCase(), cap.getX(), cap.getCentreY() - 10,
                    cap.getWidth(), 20, juce::Justification::centredLeft);
@@ -1343,12 +1331,15 @@ void ClipperAudioProcessorEditor::paintBoardContent(juce::Graphics& g) {
     for (int i = 1; i < cards_.size(); ++i)
         skin::drawCable(g, cards_[i - 1]->outJack(), cards_[i]->inJack());
 
-    // Gear-tray caption, above the add button and clear of the cable line.
-    g.setColour(skin::benchFaint());
-    g.setFont(skin::monoFont(9.5f));
-    g.drawText(cards_.isEmpty() ? juce::String("EMPTY CHAIN") : juce::String("GEAR TRAY"),
-               trayAdd_.getX(), trayAdd_.getY() - 18, trayAdd_.getWidth(), 14,
-               juce::Justification::centred);
+    if (!quickPanel_.isEmpty()) {
+        auto tray = quickPanel_.toFloat();
+        hardware::shade(g, tray, juce::Colour(0xff303236), juce::Colour(0xff1b1c1f), 9);
+        hardware::screw(g, tray.getX() + 15, tray.getY() + 17);
+        hardware::screw(g, tray.getRight() - 15, tray.getY() + 17);
+        g.setColour(hardware::ivory);
+        g.setFont(skin::monoFont(12).boldened());
+        g.drawText("QUICK ADD", quickPanel_.withHeight(34), juce::Justification::centred);
+    }
 }
 
 }  // namespace clipper::native

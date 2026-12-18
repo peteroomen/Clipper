@@ -1,10 +1,17 @@
 #include "PedalCard.h"
+#include "Hardware.h"
 
 namespace clipper::native {
 
 namespace {
-constexpr int kRackH = 22;      // the chain-position chip row
-constexpr int kChipW = 24;
+// The enamel remains dark in either bench theme.
+juce::Colour pedalInk(const PedalFace& face) {
+    return skin::accent(face.accent).withBrightness(1.0f)
+               .interpolatedWith(hardware::ivory, 0.26f);
+}
+
+constexpr int kRackH = 28;      // the chain-position chip row
+constexpr int kChipW = 28;
 constexpr int kEyebrowH = 14;
 constexpr int kLedD = 14;       // .led is 14px in pedal.css
 constexpr int kKnobH = 88;
@@ -234,7 +241,7 @@ PedalCard::PedalCard(ClipperAudioProcessor& p, int type) : proc_(p), type_(type)
     for (const auto& k : face.knobs) {
         auto knob = std::make_unique<NeuKnob>();
         knob->setName(k.name);
-        knob->setAccent(skin::accent(face.accent));
+        knob->setAccent(pedalInk(face));
         if (!k.positions.empty()) {
             juce::StringArray labels;
             for (const char* l : k.positions) labels.add(l);
@@ -247,13 +254,8 @@ PedalCard::PedalCard(ClipperAudioProcessor& p, int type) : proc_(p), type_(type)
         knobs_.push_back(std::move(knob));
     }
 
-    stomp_.setAccent(skin::accent(face.accent));
+    stomp_.setAccent(pedalInk(face));
     stomp_.setShape(face.shape);
-    // Only the round stomps carry a caption; the treadle/pad wear their name
-    // embossed on the face itself (and nothing sits below them), as in the web.
-    const bool round = face.shape == Footswitch::Shape::Round ||
-                       face.shape == Footswitch::Shape::BigRound;
-    stomp_.setCaption(round ? "Stomp" : "");
     // Only the SD-1's rubber treadle wears its name embossed on the pad (the web's
     // .treadle-wordmark). The TS's metal plate is bare — its script name lives on
     // the mid body, where the header wordmark already puts it.
@@ -273,12 +275,18 @@ PedalCard::PedalCard(ClipperAudioProcessor& p, int type) : proc_(p), type_(type)
 
     // ---- the chain-position rack ------------------------------------------
     for (ChipButton* c : {&grip_, &left_, &right_, &swap_, &remove_}) addAndMakeVisible(*c);
-    grip_.setTint(skin::inkFaint);
+    grip_.setTooltip("Drag to reorder");
+    left_.setTooltip("Move earlier");
+    right_.setTooltip("Move later");
+    swap_.setTooltip("Replace pedal");
+    remove_.setTooltip("Remove pedal");
+    for (auto* button : {&grip_, &left_, &right_, &swap_}) button->setTint(skin::ink);
+    stomp_.setMouseCursor(juce::MouseCursor::PointingHandCursor);
     grip_.onDrag = [this](int x) { if (onDragTo) onDragTo(getX() + x); };
     grip_.onDragEnd = [this] { if (onDragEnd) onDragEnd(); };
     left_.onClick = [this] { if (onMoveLeft) onMoveLeft(); };
     right_.onClick = [this] { if (onMoveRight) onMoveRight(); };
-    remove_.setTint(skin::accent(skin::AccentId::Rat));
+    remove_.setTint(juce::Colour(0xffff826d));
     remove_.onClick = [this] { if (onRemove) onRemove(); };
     swap_.onClick = [this] {
         juce::PopupMenu m;
@@ -292,8 +300,8 @@ PedalCard::PedalCard(ClipperAudioProcessor& p, int type) : proc_(p), type_(type)
             m.addItem(t + 1, pedalMenuLabel(t));
         }
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&swap_),
-                        [this](int result) {
-                            if (result > 0 && onSwap) onSwap(result - 1);
+                        [self = juce::Component::SafePointer<PedalCard>(this)](int result) {
+                            if (self && result > 0 && self->onSwap) self->onSwap(result - 1);
                         });
     };
 
@@ -312,10 +320,10 @@ void PedalCard::setPosition(int index, int total) {
 
 void PedalCard::applyTheme() {
     const PedalFace& face = pedalFace(type_);
-    const juce::Colour ac = skin::accent(face.accent);
+    const juce::Colour ac = pedalInk(face);
     for (auto& k : knobs_) k->setAccent(ac);
     stomp_.setAccent(ac);
-    remove_.setTint(skin::accent(skin::AccentId::Rat));
+    remove_.setTint(juce::Colour(0xffff826d));
     // The card's own knobs stay dimmed/lit as they were — re-apply so the dimmed
     // variants pick the new accent up too.
     refreshEngaged();
@@ -324,6 +332,9 @@ void PedalCard::applyTheme() {
 void PedalCard::refreshEngaged() {
     for (auto& k : knobs_) k->setDimmed(!engaged_);
     stomp_.setEngaged(engaged_);
+    const auto shape = pedalFace(type_).shape;
+    if (shape == Footswitch::Shape::Round || shape == Footswitch::Shape::BigRound)
+        stomp_.setCaption(engaged_ ? "ACTIVE" : "BYPASS");
     repaint();
 }
 
@@ -336,7 +347,7 @@ juce::Point<float> PedalCard::outJack() const {
 }
 
 void PedalCard::resized() {
-    auto r = getLocalBounds().reduced(14, 12);
+    auto r = getLocalBounds().reduced(13, 10);
 
     // Rack row across the top: grip · pos · ◀ ▶ · ⇄ ✕. Five chips plus the position
     // number do not fit a minimum-width card, so the chips shrink first and the
@@ -352,7 +363,7 @@ void PedalCard::resized() {
         remove_.setBounds(rack.removeFromRight(chip).reduced(1));
         swap_.setBounds(rack.removeFromRight(chip).reduced(1));
     }
-    r.removeFromTop(8);
+    r.removeFromTop(14);
 
     // Header: the eyebrow line, with the LED parked at its right end (.pedal-top).
     {
@@ -394,7 +405,7 @@ void PedalCard::resized() {
         // The EQ bank: ten band knobs in 2 rows of 5, then GAIN/VOLUME centred
         // under them. Deliberately NOT the generic row below — twelve controls
         // sharing one row would give each about six pixels.
-        const int bandH = juce::jmax(kKnobH - 10, 44);
+        const int bandH = juce::jlimit(54, 90, (r.getHeight() - 110) / 3);
         for (int row = 0; row < 2; ++row) {
             auto strip = r.removeFromTop(bandH);
             const int cw = strip.getWidth() / 5;
@@ -402,7 +413,7 @@ void PedalCard::resized() {
                 knobs_[(size_t)(row * 5 + i)]->setBounds(strip.removeFromLeft(cw).reduced(1, 0));
         }
         r.removeFromTop(4);
-        auto out = r.removeFromTop(kKnobH);
+        auto out = r.removeFromTop(bandH);
         const int ow = juce::jmin(out.getWidth() / 2, 70);
         auto centred = out.withSizeKeepingCentre(ow * 2, out.getHeight());
         knobs_[10]->setBounds(centred.removeFromLeft(ow).reduced(3, 0));
@@ -425,36 +436,69 @@ void PedalCard::resized() {
     r.removeFromTop(12);
     // A few pixels of air at the bottom: the treadle/pad hug the foot of their zone
     // and their cast shadow needs somewhere to fall (child components clip).
-    stomp_.setBounds(r.withTrimmedBottom(6));
+    const int height = juce::jmin(144, r.getHeight());
+    stomp_.setBounds(r.withBottom(r.getBottom() - 4).withTop(r.getBottom() - height));
 }
 
 void PedalCard::paint(juce::Graphics& g) {
     const PedalFace& face = pedalFace(type_);
-    const juce::Colour accent = skin::accent(face.accent);
+    const juce::Colour accent = pedalInk(face);
     auto card = getLocalBounds().toFloat();
     // BODY ONLY. A child component's paint is clipped to its own bounds, so the
     // cast shadow this card throws on the rail is painted by the board content
     // (the parent) before the cards draw — see paintBoardContent. Painting it here
     // is what made the pedals read flat next to the input/amp cards, which the
     // editor paints itself (visual pass 3).
-    skin::drawChassisBody(g, card, 24.0f);
+    // Cast sidewall, powder coat, then the silk-screen and the hardware.
+    const auto paint = accent.withSaturation(0.68f).withBrightness(0.46f);
+    hardware::shade(g, card, paint, juce::Colour(0xff101012), 14);
+    auto lid = card.reduced(2).withTrimmedBottom(5);
+    hardware::shade(g, lid, paint.interpolatedWith(juce::Colour(0xff26292d), 0.34f),
+                    paint.interpolatedWith(juce::Colour(0xff101114), 0.67f), 12);
+    hardware::grain(g, lid, 12, 0.067f);
+    g.setColour(juce::Colour(0x60ffffff));
+    g.drawRoundedRectangle(lid, 12, 1);
+    hardware::shade(g, lid.withHeight(41), juce::Colour(0xff242526),
+                    juce::Colour(0xff151619), 10);
+    g.setColour(juce::Colour(0x22ffffff));
+    g.drawHorizontalLine(43, 10, card.getRight() - 10);
+
+    const auto y = (float)stomp_.getY() - 22;
+    const float edge = (float)knobs_.back()->getBottom();
+    if (y > edge + 9 && face.layout != PedalFace::Layout::Plate) {
+        g.setColour(accent.withAlpha(engaged_ ? 0.86f : 0.42f));
+        const float top = juce::jmax(edge + 14, y - 32);
+        const float mid = card.getCentreX();
+        for (float offset : {-14.f, -4.f, 6.f}) {
+            juce::Path stripe;
+            stripe.addQuadrilateral(mid + offset, top + 7, mid + offset + 7, top + 7,
+                                    mid + offset + 14, top - 7, mid + offset + 7, top - 7);
+            g.fillPath(stripe);
+        }
+        for (int i : {-2, 1}) {
+            g.fillRect(13.f, top + i, mid - 33, 1.5f);
+            g.fillRect(mid + 26, top + i, mid - 39, 1.5f);
+        }
+    }
+    hardware::screw(g, 13, lid.getBottom() - 11);
+    hardware::screw(g, card.getWidth() - 13, lid.getBottom() - 11);
 
     // Chain position, in the gap the rack row left for it.
     if (posWidth_ > 0) {
-        g.setColour(skin::inkFaint);
+        g.setColour(skin::ink);
         g.setFont(skin::monoFont(10.0f));
         g.drawText(juce::String(index_ + 1), grip_.getRight(), grip_.getY(), posWidth_,
                    grip_.getHeight(), juce::Justification::centred);
     }
 
     // Eyebrow + hero wordmark.
-    g.setColour(skin::inkFaint);
-    g.setFont(skin::monoFont(9.5f));
+    g.setColour(skin::ink);
+    g.setFont(skin::monoFont(10.8f));
     g.drawText(juce::String::fromUTF8(face.eyebrow).toUpperCase(),
                headerBounds_.withTrimmedRight(kLedD + 20), juce::Justification::centredLeft);
     if (!wordmarkBounds_.isEmpty()) {
-        g.setColour(accent.withAlpha(engaged_ ? 1.0f : 0.62f));
-        g.setFont(skin::wordmarkFont(face.wordmarkSize));
+        g.setColour(hardware::ivory.withAlpha(engaged_ ? 1.0f : 0.7f));
+        g.setFont(skin::wordmarkFont(face.wordmarkSize).italicised());
         g.drawText(face.wordmark, wordmarkBounds_, juce::Justification::centredLeft);
     }
 

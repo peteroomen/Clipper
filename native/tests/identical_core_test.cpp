@@ -617,7 +617,7 @@ void renderReference(const Params& p, const std::vector<float>& in,
 
 // Drive the REAL plugin over the same signal, mono in -> stereo out, for the given
 // parameter set (either amp voice).
-void renderPlugin(const Params& p, const std::vector<float>& in,
+bool renderPlugin(const Params& p, const std::vector<float>& in,
                   std::vector<float>& outL, std::vector<float>& outR,
                   int& latencyOut) {
     clipper::native::ClipperAudioProcessor proc;
@@ -697,6 +697,8 @@ void renderPlugin(const Params& p, const std::vector<float>& in,
 
     proc.setPlayConfigDetails(1, 2, kFs, kBlock);
     proc.prepareToPlay(kFs, kBlock);
+    proc.watchInput(true);
+    float expectedPeak = 0;
 
     outL.assign(in.size(), 0.0f);
     outR.assign(in.size(), 0.0f);
@@ -711,6 +713,10 @@ void renderPlugin(const Params& p, const std::vector<float>& in,
         // channel 0 as the mono guitar).
         for (int i = 0; i < n; ++i) buffer.setSample(0, i, in[static_cast<size_t>(off + i)]);
         juce::AudioBuffer<float> block(buffer.getArrayOfWritePointers(), 2, n);
+        // Meter reads should span all intervening blocks, regardless of
+        // host partition sizes, and never affect the DSP comparison.
+        for (int i = 0; i < n; ++i)
+            expectedPeak = std::max(expectedPeak, std::abs(block.getSample(0, i)));
         proc.processBlock(block, midi);
         for (int i = 0; i < n; ++i) {
             outL[static_cast<size_t>(off + i)] = block.getSample(0, i);
@@ -719,6 +725,9 @@ void renderPlugin(const Params& p, const std::vector<float>& in,
         off += n;
     }
     latencyOut = proc.getLatencySamples();
+    const float measured = proc.takeInputPeak();
+    expectedPeak *= clipper::native::trimKnobToGain(p.inputTrim);
+    return std::abs(measured - expectedPeak) < 1e-6f && proc.takeInputPeak() <= 0.0f;
 }
 
 // Run the full identical-core comparison for one parameter set (one amp voice).
@@ -927,7 +936,10 @@ bool runCase(const char* label, const Params& p, const std::vector<float>& in) {
     std::vector<float> refL, refR, plL, plR;
     int refLat = 0, plLat = 0;
     renderReference(p, in, refL, refR, refLat);
-    renderPlugin(p, in, plL, plR, plLat);
+    if (!renderPlugin(p, in, plL, plR, plLat)) {
+        std::printf("FAIL: incorrect post-trim peak or peak did not clear\n");
+        return false;
+    }
 
     // Secondary cross-check: render straight through ClipperEngine (no JUCE glue),
     // set once + prepared (snapped), and confirm it too is bit-exact against the

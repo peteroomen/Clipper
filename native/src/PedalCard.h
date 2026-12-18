@@ -1,7 +1,7 @@
 // Clipper native shell — one PEDAL CARD on the board (native parity).
 //
 // The native translation of web/src/components/Pedal.tsx + the FACES table: a dark
-// neumorphic chassis carrying, top to bottom,
+// powder-coated enclosure carrying, top to bottom,
 //
 // (the GOLD 'plate' face reshuffles this: its wordmark is ENGRAVED into a milled
 // nameplate band between the knobs and the stomp, so it has no hero line of its own.)
@@ -13,12 +13,9 @@
 //   [header]    the model eyebrow line + the status LED at the top-right, exactly
 //               where .pedal-top puts them.
 //   [wordmark]  the knowing name (Rodent / Super Drive / Screamer / Pi / Ninety).
-//   [knobs]     the type's 1-3 sculpted knobs (the Muff's three sit in its classic
+//   [knobs]     the type's sculpted knobs (the Muff's three sit in its classic
 //               triangle — its own morphology cue).
 //   [stomp]     the footswitch, in that type's morphology (round / treadle / pad).
-//
-// Doctrine (docs §17): the chassis is the SAME dark charcoal for every pedal;
-// identity is carried by a small-area ACCENT, ONE morphology cue, and the name.
 //
 // The card owns its APVTS attachments, so the knobs and the LED stay bound to the
 // same parameter ids the host and the web build use. It knows nothing about the
@@ -138,11 +135,11 @@ private:
     Footswitch stomp_;
     std::unique_ptr<juce::ParameterAttachment> onAttach_;
 
-    ChipButton grip_{juce::String::fromUTF8("\xe2\xa0\xbf")};  // ⠿ drag handle
-    ChipButton left_{juce::String::fromUTF8("\xe2\x97\x80")};  // ◀
-    ChipButton right_{juce::String::fromUTF8("\xe2\x96\xb6")}; // ▶
-    ChipButton swap_{juce::String::fromUTF8("\xe2\x87\x84")};  // ⇄
-    ChipButton remove_{juce::String::fromUTF8("\xe2\x9c\x95")};// ✕
+    ChipButton grip_{ChipButton::Icon::Grip};
+    ChipButton left_{ChipButton::Icon::Left};
+    ChipButton right_{ChipButton::Icon::Right};
+    ChipButton swap_{ChipButton::Icon::Swap};
+    ChipButton remove_{ChipButton::Icon::Remove};
 
     juce::Rectangle<int> ledBounds_, headerBounds_, wordmarkBounds_, plateBounds_;
     int posWidth_ = 18;  // 0 when a narrow card drops the position number
