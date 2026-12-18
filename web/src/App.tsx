@@ -15,6 +15,7 @@ import {
   deserializeRig,
   makePedal,
   AVAILABLE_AMP_TYPES,
+  AVAILABLE_CABS,
   type RigState,
   type ParamName,
   type AmpParamName,
@@ -58,9 +59,15 @@ export default function App() {
 
   // The single source of truth for the whole rig. Knobs, footswitch, and the
   // selects all read/write this; changes propagate to the worklet and persist.
-  const [rig, setRig] = useState<RigState>(() => loadRig());
+  const [rig, publishRig] = useState<RigState>(() => loadRig());
   const rigRef = useRef(rig);
-  rigRef.current = rig;
+  // Commands commit synchronously. React may batch renders, but the next command
+  // (and its success receipt) must see every preceding change immediately.
+  function setRig(update: RigState | ((current: RigState) => RigState)) {
+    const next = typeof update === 'function' ? update(rigRef.current) : update;
+    rigRef.current = next;
+    publishRig(next);
+  }
 
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState('idle');
@@ -446,21 +453,14 @@ export default function App() {
       // Cab expansion: the coach may switch between the BUILT-IN cabs only
       // (never 'custom' — that requires a user file upload).
       setCab: (cab) => {
-        if (cab === 'clean212' || cab === 'brit412' || cab === 'orange412') setCabModel(cab);
+        if (!AVAILABLE_CABS.includes(cab)) throw new Error('Unsupported cabinet');
+        setCabModel(cab);
       },
       // M9.4/M10.1/v1.1/M10.3: the coach may swap the amp voice
       // (clean120 | jcm800 | twin | ac30 | orange).
       setAmp: (type) => {
-        if (
-          type === 'clean120' ||
-          type === 'jcm800' ||
-          type === 'twin' ||
-          type === 'ac30' ||
-          type === 'orange' ||
-          type === 'rockerverb' ||
-          type === 'mesa'
-        )
-          setAmpType(type);
+        if (!AVAILABLE_AMP_TYPES.includes(type)) throw new Error('Unsupported amp');
+        setAmpType(type);
       },
       addPedal: (type, position) => addPedal((type as PedalType) ?? 'rat', position),
       removePedal: (index) => {

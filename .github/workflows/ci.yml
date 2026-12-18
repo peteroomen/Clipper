@@ -83,6 +83,9 @@ jobs:
       - name: Typecheck and build
         run: npm run build
 
+      - name: Rig command and lifecycle regressions
+        run: npm run test:unit
+
       - name: Playwright audio suite
         run: npx playwright test
 

@@ -1,23 +1,7 @@
 // Main-thread audio engine (M3): a selectable source (built-in test tone or
 // live guitar input) -> Clipper RAT worklet -> output.
 import {
-  AMP_PARAM_VOLUME,
-  AMP_PARAM_BASS,
-  AMP_PARAM_MIDDLE,
-  AMP_PARAM_TREBLE,
-  AMP_PARAM_BRIGHT,
-  AMP_PARAM_CAB,
-  AMP_PARAM_CHORUS_SPEED,
-  AMP_PARAM_CHORUS_DEPTH,
-  AMP_PARAM_CHORUS_MODE,
-  AMP_PARAM_REVERB,
-  AMP_PARAM_JCM_GAIN,
-  AMP_PARAM_JCM_PRESENCE,
-  AMP_PARAM_JCM_MASTER,
-  AMP_PARAM_ORANGE_FAC,
-  AMP_PARAM_MESA_MODE,
-  AMP_PARAM_MESA_RECTIFIER,
-  AMP_PARAM_MESA_POWERMODE,
+  AMP_PARAM_ID,
   AMP_MODEL_INDEX,
   EQ_BAND_PARAMS,
   WORKLET_URL,
@@ -322,50 +306,18 @@ export async function startEngine(opts: StartOptions): Promise<Engine> {
   engine.setInputTrim(opts.inputTrim);
   engine.setOversampling(opts.oversampling);
   engine.setChain(opts.pedals);
-  engine.setAmpParam(AMP_PARAM_VOLUME, opts.amp.volume);
-  engine.setAmpParam(AMP_PARAM_BASS, opts.amp.bass);
-  engine.setAmpParam(AMP_PARAM_MIDDLE, opts.amp.middle);
-  engine.setAmpParam(AMP_PARAM_TREBLE, opts.amp.treble);
-  engine.setAmpParam(AMP_PARAM_BRIGHT, opts.amp.bright);
-  engine.setAmpParam(AMP_PARAM_CAB, opts.amp.cab);
-  engine.setAmpParam(AMP_PARAM_CHORUS_SPEED, opts.amp.speed);
-  engine.setAmpParam(AMP_PARAM_CHORUS_DEPTH, opts.amp.depth);
-  engine.setAmpParam(AMP_PARAM_CHORUS_MODE, opts.amp.chorusMode);
-  engine.setAmpParam(AMP_PARAM_REVERB, opts.amp.reverb);
-  // M9.4 JCM800 knobs — sent every start; the C ABI keeps both amp voices current,
-  // so these reach the JCM whether or not it is the active model yet.
-  engine.setAmpParam(AMP_PARAM_JCM_GAIN, opts.amp.gain);
-  engine.setAmpParam(AMP_PARAM_JCM_PRESENCE, opts.amp.presence);
-  engine.setAmpParam(AMP_PARAM_JCM_MASTER, opts.amp.master);
-  // M10.3 Orange F.A.C. — its own id, sent every start for the same reason.
-  engine.setAmpParam(AMP_PARAM_ORANGE_FAC, opts.amp.fac);
-  // M10.4 Mesa: MODE / RECTIFIER / POWER MODE, its own three ids. These were
-  // MISSING here, so a rig saved on (say) RED MODERN with a 5U4 came back on the
-  // core's own defaults — the switches silently ignored persisted state.
-  engine.setAmpParam(AMP_PARAM_MESA_MODE, opts.amp.mesaMode);
-  engine.setAmpParam(AMP_PARAM_MESA_RECTIFIER, opts.amp.rectifier);
-  engine.setAmpParam(AMP_PARAM_MESA_POWERMODE, opts.amp.powerMode);
-  // Select the amp voice (default clean120 needs no swap, but sending is harmless
-  // and keeps the worklet's model + reported latency in sync from sample 0). M10.1:
-  // the twin is voice 2. The reverb/speed/depth already sent above reach it (the C
-  // ABI routes reverb id 9 to all three voices and speed/depth to the twin tremolo).
-  // EVERY voice, by table lookup. This was an if/else chain that stopped at
-  // 'rockerverb', so starting with a saved Mesa rig left the engine on voice 0
-  // (the Clean 120) while the UI drew a Dual Rectifier: the tone knobs still did
-  // something, and GAIN / MASTER / PRESENCE / MODE / RECT / POWER — every id the
-  // Clean 120 ignores — did nothing at all. AMP_MODEL_INDEX is keyed by AmpType,
-  // so a new voice cannot be half-added here; sending voice 0 is harmless and
-  // keeps the worklet's model and reported latency in sync from sample 0.
+  // Registry-driven: a newly typed parameter cannot be omitted on cold start.
+  for (const name of Object.keys(AMP_PARAM_ID) as (keyof typeof AMP_PARAM_ID)[]) {
+    engine.setAmpParam(AMP_PARAM_ID[name], opts.amp[name]);
+  }
   engine.setAmpModel(opts.ampType);
   engine.setAmpBypass(!opts.ampEngaged);
 
   // Cab: the worklet's amp_create loads the Clean 2x12 by default. Apply the
   // rig's choice: brit412 -> built-in swap; custom -> load the IR if present,
   // else leave the default clean212 (App has already noted the fallback).
-  if (opts.cabModel === 'brit412') {
-    engine.setCabBuiltin('brit412');
-  } else if (opts.cabModel === 'orange412') {
-    engine.setCabBuiltin('orange412');
+  if (opts.cabModel !== 'custom') {
+    engine.setCabBuiltin(opts.cabModel);
   } else if (opts.cabModel === 'custom' && opts.customIr && opts.customIr.samples.length) {
     // Resample the stored IR to THIS session's engine rate, then load a copy (the
     // transfer detaches the buffer, so never hand out the persisted samples).
