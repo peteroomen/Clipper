@@ -86,6 +86,8 @@ target_sources(Clipper PRIVATE
     src/ClipperLookAndFeel.cpp
     src/UiSound.cpp
     src/PedalCard.cpp
+    src/ToneBridge.cpp
+    src/ToneControls.cpp
     src/PluginEditor.cpp)
 
 target_compile_definitions(Clipper PUBLIC
@@ -195,3 +197,11 @@ if(CLIPPER_BUILD_SNAPSHOT_TOOL)
         juce::juce_recommended_config_flags)
     target_include_directories(clipper_editor_snap PRIVATE src)
 endif()
+
+# Use the JUCE objects already in Clipper's shared-code archive.
+add_executable(clipper_bridge_test tests/tone_bridge_test.cpp)
+target_include_directories(clipper_bridge_test PRIVATE src "${JUCE_MODULES_DIR}")
+target_compile_definitions(clipper_bridge_test PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1)
+target_link_libraries(clipper_bridge_test PRIVATE Clipper clipper_dsp)
+add_test(NAME clipper_bridge COMMAND clipper_bridge_test)
+set_tests_properties(clipper_bridge PROPERTIES TIMEOUT 30)

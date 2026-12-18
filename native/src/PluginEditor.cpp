@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "ToneControls.h"
 
 #ifndef CLIPPER_GIT_HASH
 #define CLIPPER_GIT_HASH "dev"
@@ -274,6 +275,11 @@ ClipperAudioProcessorEditor::ClipperAudioProcessorEditor(ClipperAudioProcessor& 
     themeChip_.setText(skin::themeModeName(themeMode_).toUpperCase());
     themeChip_.onClick = [this] { cycleTheme(); };
     addAndMakeVisible(themeChip_);
+    if (proc_.wrapperType == juce::AudioProcessor::wrapperType_Standalone) {
+        bridgeChip_.setTint(skin::inkDim);
+        bridgeChip_.onClick = [this] { showBridgeMenu(); };
+        addAndMakeVisible(bridgeChip_);
+    }
 
     // Re-layout the amp face whenever the voice parameter changes (user or host).
     ampModelListen_ = std::make_unique<ParamAttach>(
@@ -300,6 +306,7 @@ ClipperAudioProcessorEditor::ClipperAudioProcessorEditor(ClipperAudioProcessor& 
 }
 
 ClipperAudioProcessorEditor::~ClipperAudioProcessorEditor() {
+    bridge_.reset();
     stopTimer();
     autoScroll_.stopTimer();
     juce::Desktop::getInstance().removeDarkModeSettingListener(this);
@@ -397,6 +404,52 @@ void ClipperAudioProcessorEditor::refreshCab() {
         resized();  // the note takes a line, so the chip's box moves
     }
     repaint();
+}
+
+void ClipperAudioProcessorEditor::showBridgeMenu() {
+    using Client = ToneBridge::Client;
+    juce::PopupMenu menu;
+    if (!bridge_) {
+        menu.addSectionHeader("Allow local rig changes from");
+        menu.addItem(1, "Browser test panel");
+        menu.addItem(2, "Riff  (riff-green.vercel.app)");
+        menu.addItem(3, "Verse  (verse-sigma-blush.vercel.app)");
+    } else {
+        menu.addSectionHeader(ToneBridge::origin(bridge_->client));
+        menu.addItem(4, "Copy session key");
+        if (bridge_->client == Client::panel) menu.addItem(5, "Open test panel");
+        menu.addItem(6, "Disconnect and turn off");
+    }
+    juce::Component::SafePointer<ClipperAudioProcessorEditor> self(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&bridgeChip_),
+        [self](int choice) {
+            if (self == nullptr || choice == 0) return;
+            auto& session = self->bridge_;
+            if (choice == 6) {
+                session.reset();
+                self->bridgeChip_.setText("BRIDGE OFF");
+                self->bridgeChip_.setTint(skin::inkDim);
+                return;
+            }
+            if (choice <= 3 && !session) {
+                auto client = choice == 1 ? Client::panel : choice == 2 ? Client::riff : Client::verse;
+                session = ToneBridge::start(client, ToneControls(self->proc_));
+                if (!session) {
+                    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                        "Bridge unavailable", "Cannot listen on 127.0.0.1:48763. Check for another instance.");
+                    return;
+                }
+                self->bridgeChip_.setTint(juce::Colour(0xff74cfb8));
+                self->bridgeChip_.setText(choice == 1 ? "BRIDGE: TEST" :
+                                          choice == 2 ? "BRIDGE: RIFF" : "BRIDGE: VERSE");
+                self->showBridgeMenu();
+                return;
+            }
+            if (!session) return;
+            if (choice == 4) juce::SystemClipboard::copyTextToClipboard(session->key);
+            if (choice == 5 && session->client == Client::panel)
+                juce::URL(ToneBridge::origin(Client::panel)).launchInDefaultBrowser();
+        });
 }
 
 void ClipperAudioProcessorEditor::showCabMenu() {
@@ -897,6 +950,7 @@ void ClipperAudioProcessorEditor::resized() {
 
     // Top bar: title left; theme chip + amp-voice + oversample pills right.
     auto top = r.removeFromTop(kTopBar);
+    bridgeChip_.setBounds(kMargin + 180, top.getY() + 22, 152, 34);
     {
         auto rightPills = top.removeFromRight(juce::jmin(470, top.getWidth()));
         auto theme = rightPills.removeFromLeft(102);

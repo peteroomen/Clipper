@@ -58,6 +58,7 @@
 #include "ClipperLookAndFeel.h"
 #include "PedalCard.h"
 #include "PluginProcessor.h"
+#include "ToneBridge.h"
 
 namespace clipper::native {
 
@@ -186,6 +187,9 @@ private:
     juce::ComboBox ampVoiceBox_, oversampleBox_;
     std::unique_ptr<ComboAttach> ampVoiceAttach_, oversampleAttach_;
     ChipButton themeChip_;
+    ChipButton bridgeChip_{"BRIDGE OFF"};
+    std::unique_ptr<ToneBridge> bridge_;
+    void showBridgeMenu();
     skin::ThemeMode themeMode_{skin::ThemeMode::Auto};
 
     // INPUT card.
@@ -253,7 +257,7 @@ private:
 
     // Per-voice presentation state.
     int ampModel_ = 0;
-    juce::String ampWordmark_{"Clean 120"}, ampEyebrow_{"Solid State · Stereo"};
+    juce::String ampWordmark_{"Clean 120"}, ampEyebrow_{juce::String::fromUTF8("Solid State · Stereo")};
     skin::AccentId ampAccentId_{skin::AccentId::Clean};
     juce::Colour ampAccent_{skin::accent(skin::AccentId::Clean)};
     // Switches shown in the PRIMARY row, laid out after the knobs in the same

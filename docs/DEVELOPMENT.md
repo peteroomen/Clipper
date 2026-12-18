@@ -3122,6 +3122,10 @@ CI box cannot flake. Section count was cut to ~32/spring precisely to keep it he
 
 ## Native app (JUCE)
 
+The optional [tone bridge](TONE-BRIDGE.md) belongs to the standalone editor.
+See [ADR 028](decisions/028-standalone-tone-bridge.md) for the message-thread
+boundary and extraction plan.
+
 `native/` is the desktop shell: a JUCE audio plugin (Standalone + VST3, plus AU
 on macOS) that wraps the **identical** portable core (`core/`) — the roadmap's
 "re-wrap, not a rewrite." It exists so the user can play through Logic (AU) on
