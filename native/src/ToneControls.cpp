@@ -41,6 +41,7 @@ juce::String ToneControls::state() const {
     for (auto id : observed)
         knobs->setProperty(id, proc.apvts.getRawParameterValue(id)->load());
     for (int pedal : proc.chainOrder()) board.add(pedal);
+    object->setProperty("recording", recordingAllowed);
     object->setProperty("chain", board);
     object->setProperty("controls", writable);
     object->setProperty("cabinet", proc.cabChoice());

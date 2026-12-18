@@ -11,6 +11,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "TakeCapture.h"
 #include <atomic>
 #include <vector>
 
@@ -182,7 +183,8 @@ public:
     ~ClipperAudioProcessor() override;
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    TakeCapture capture;
+    void releaseResources() override { capture.configure(0); }
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 

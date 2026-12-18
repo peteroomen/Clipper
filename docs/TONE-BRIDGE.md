@@ -26,8 +26,7 @@ The panel only works in test mode.
 
 ## Web integration
 
-The Riff and Verse menu choices authorise one origin at a time. Their sites
-still need a client. Configure the exact production origins in ToneBridge::origin
+The Riff and Verse menu choices authorise one origin at a time. Verse includes a client in Recordings. Configure the exact production origins in ToneBridge::origin
 when domains change. For an integration, ask the player to choose the matching
 origin in Clipper and paste the session key into the local browser UI. Only
 send commands after an explicit player request. Keep the key in memory and
@@ -71,6 +70,19 @@ block or cabinet fade may still be in progress. Commands are serial. After a
 timeout read state before retrying. A 400 response indicates malformed input,
 an unsupported command or unavailable undo. A 403 indicates an invalid
 origin or credential. Browsers can hide this status when CORS fails.
+
+## Verse capture
+
+Choose **Verse local + recording** for http://localhost:3000 or **Verse + recording** for the hosted origin. Only these options grant audio access. Ordinary Verse, Riff and panel sessions remain control-only. Disconnecting releases the in-memory capture. Keep Clipper open until Verse finishes importing.
+
+Authenticated POSTs use a fresh 32-character lowercase hex capture ID. The session key stays in the Authorization header. State reports the recording permission.
+
+- `take/start/{id}` arms a bounded buffer. Returns rate and frame limit.
+- `take/stop/{id}` stops and returns frames, sample rate, initial normalized trim and initial DSP latency in samples. Zero frames means no audio arrived. A repeated stop permits retry.
+- `take/read/{id}/{offset}` reads up to 16,384 frames from a stopped capture at a frame offset. Each JSON string is base64 of interleaved little-endian float32 dry input, processed left and processed right.
+- `take/clear/{id}` releases the capture. A new start replaces a stopped take.
+
+The worker reserves up to 2,880,000 frames (about 33 MiB) per take. The audio thread copies samples into that buffer. Export runs on the bridge worker. Reconfiguring the device ends a take at the next audio block. The recorder uses input channel zero before trim and the stereo engine output. Clipper cannot undo clipping at the mixer or remove an existing mixer loopback.
 
 ## Verification
 

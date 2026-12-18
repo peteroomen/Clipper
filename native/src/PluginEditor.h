@@ -111,6 +111,7 @@ private:
     using SliderAttach = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ParamAttach = juce::ParameterAttachment;
 
+    bool recording_ = false;
     void timerCallback() override;  // notices an EXTERNAL board change (host load)
     void darkModeSettingChanged() override;  // the OS flipped light/dark
 

@@ -1,4 +1,5 @@
 #include "ToneBridge.h"
+#include "TakeCapture.h"
 #include "TonePanel.h"
 
 #include <map>
@@ -94,7 +95,7 @@ ToneBridge::ToneBridge(Client c, Handler fn)
     : Thread("Clipper tone bridge"), client(c), key(makeKey()),
       handler(std::make_shared<Handler>(std::move(fn))) {}
 
-std::unique_ptr<ToneBridge> ToneBridge::start(Client c, Handler fn) {
+std::unique_ptr<ToneBridge> ToneBridge::start(Client c, Handler fn, TakeCapture* recorder) {
     auto session = std::unique_ptr<ToneBridge>(new ToneBridge(c, std::move(fn)));
     if (!session->listener.createListener(port, "127.0.0.1")) return {};
    #if JUCE_MAC || JUCE_LINUX
@@ -104,6 +105,7 @@ std::unique_ptr<ToneBridge> ToneBridge::start(Client c, Handler fn) {
     const int flags = fcntl(fd, F_GETFL);
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return {};
    #endif
+    if (c == Client::verse || c == Client::verseLocal) session->capture = recorder;
     if (!session->startThread()) return {};
     return session;
 }
@@ -111,6 +113,7 @@ std::unique_ptr<ToneBridge> ToneBridge::start(Client c, Handler fn) {
 ToneBridge::~ToneBridge() {
     signalThreadShouldExit();
     waitForThreadToExit(-1);
+    if (capture) capture->clear();
     handler.reset();
 }
 
@@ -148,7 +151,9 @@ void ToneBridge::serve(juce::StreamingSocket& socket) {
             return reply(socket, 200, "{}", allowed);
         if (req.method != "POST" || req.headers["authorization"] != "Bearer " + key)
             return reply(socket, 403, "{}", allowed);
-        const auto result = dispatch(req.path.substring(4));
+        const auto path = req.path.substring(4);
+        const auto result = path.startsWith("take/")
+            ? (capture ? capture->command(path) : juce::String()) : dispatch(path);
         if (result.isEmpty()) return reply(socket, 400, "{}", allowed);
         return reply(socket, 200, result, allowed);
     }

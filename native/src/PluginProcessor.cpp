@@ -595,6 +595,7 @@ void ClipperAudioProcessor::updateLatency(const Params& p) {
 
 void ClipperAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     const Params p = snapshotParams();
+    capture.configure(juce::roundToInt(sampleRate));
     engineRate_ = sampleRate > 0.0 ? sampleRate : 48000.0;
     engine_.setParams(p);
     // prepare() rebuilds the SELECTED cab at the new rate from the engine's own
@@ -652,6 +653,7 @@ void ClipperAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         float* outL = numOut > 0 ? buffer.getWritePointer(0, offset) : monoScratch_.data();
         float* outR = numOut > 1 ? buffer.getWritePointer(1, offset) : rightScratch_.data();
         engine_.process(monoScratch_.data(), outL, outR, n);
+        capture.append(monoScratch_.data(), outL, outR, n, getLatencySamples(), p.inputTrim);
         offset += n;
     }
 

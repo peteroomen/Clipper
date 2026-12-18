@@ -393,6 +393,11 @@ void ClipperAudioProcessorEditor::refreshFromState() {
 }
 
 void ClipperAudioProcessorEditor::timerCallback() {
+    if (bridge_ && recording_ != proc_.capture.recording()) {
+        recording_ = !recording_;
+        bridgeChip_.setText(recording_ ? "REC: VERSE" : "BRIDGE: VERSE");
+        bridgeChip_.setTint(juce::Colour(recording_ ? 0xffff7060 : 0xff74cfb8));
+    }
     const auto db = juce::Decibels::gainToDecibels(proc_.takeInputPeak(), -60.0f);
     const int lit = juce::jmax(litSegments_ - 1, juce::jlimit(0, 24, (int)std::ceil((db + 48) / 2)));
     const int hold = db >= 0 ? 24 : juce::jmax(0, overloadTicks_ - 1);
@@ -450,6 +455,9 @@ void ClipperAudioProcessorEditor::showBridgeMenu() {
         menu.addItem(2, "Riff  (riff-green.vercel.app)");
         menu.addItem(3, "Verse  (verse-sigma-blush.vercel.app)");
         menu.addItem(7, "Verse local  (localhost:3000)");
+        menu.addSectionHeader("Allow rig changes and dry + processed recording");
+        menu.addItem(8, "Verse + recording  (verse-sigma-blush.vercel.app)");
+        menu.addItem(9, "Verse local + recording  (localhost:3000)");
     } else {
         menu.addSectionHeader(ToneBridge::origin(bridge_->client));
         menu.addItem(4, "Copy session key");
@@ -463,14 +471,16 @@ void ClipperAudioProcessorEditor::showBridgeMenu() {
             auto& session = self->bridge_;
             if (choice == 6) {
                 session.reset();
+                self->recording_ = false;
                 self->bridgeChip_.setText("BRIDGE OFF");
                 self->bridgeChip_.setTint(skin::inkDim);
                 return;
             }
-            if ((choice <= 3 || choice == 7) && !session) {
+            if ((choice <= 3 || choice >= 7) && !session) {
                 auto client = choice == 1 ? Client::panel : choice == 2 ? Client::riff :
-                              choice == 7 ? Client::verseLocal : Client::verse;
-                session = ToneBridge::start(client, ToneControls(self->proc_));
+                              (choice == 7 || choice == 9) ? Client::verseLocal : Client::verse;
+                session = ToneBridge::start(client, ToneControls(self->proc_, choice >= 8),
+                                            choice >= 8 ? &self->proc_.capture : nullptr);
                 if (!session) {
                     juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
                         "Bridge unavailable", "Cannot listen on 127.0.0.1:48763. Check for another instance.");

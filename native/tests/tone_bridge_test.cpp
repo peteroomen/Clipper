@@ -59,13 +59,50 @@ int main(int argc, char** argv) {
     check(control("undo") == before, "restore fills");
     check(control("preset/texture").isNotEmpty() && p.cabChoice() == CAB_TWEED8, "texture");
     check(control("undo") == before, "restore texture");
+    const juce::String takeId("0123456789abcdef0123456789abcdef");
+    auto& capture = p.capture;
+    check(capture.command("take/start/" + takeId).contains("48000"), "arm capture");
+    check(capture.command("take/start/" + takeId).isEmpty(), "reject double arm");
+    juce::AudioBuffer<float> input(2, 513);
+    input.clear();
+    input.setSample(0, 0, .25f);
+    input.setSample(0, 512, -.5f);
+    juce::MidiBuffer midi;
+    p.processBlock(input, midi);
+    check(capture.command("take/read/" + takeId + "/0").isEmpty(), "no live export");
+    check(capture.command("take/stop/" + takeId).contains("\"frames\":513"), "all frames");
+    const auto encoded = capture.command("take/read/" + takeId + "/0").unquoted();
+    juce::MemoryOutputStream decoded;
+    check(juce::Base64::convertFromBase64(decoded, encoded)
+          && decoded.getDataSize() == 513 * 3 * sizeof(float), "triplet length");
+    auto* values = static_cast<const float*>(decoded.getData());
+    for (int i = 0; i < 513; ++i) {
+        check(values[3*i] == (i == 0 ? .25f : i == 512 ? -.5f : 0.f), "exact untrimmed DI");
+        check(values[3*i + 1] == input.getSample(0, i) &&
+              values[3*i + 2] == input.getSample(1, i), "exact stereo DSP output");
+    }
+    capture.clear();
+    check(capture.command("take/read/" + takeId + "/0").isEmpty(), "discard audio");
     const bool local = argc == 2 && juce::String(argv[1]) == "--verse-local";
-    auto bridge = ToneBridge::start(local ? Client::verseLocal : Client::panel, ToneControls(p));
+    auto bridge = ToneBridge::start(local ? Client::verseLocal : Client::panel, ToneControls(p, local),
+                                    local ? &p.capture : nullptr);
     check(bridge != nullptr, "bridge listen");
     if (local || (argc == 2 && juce::String(argv[1]) == "--panel")) {
         // Explicit developer fixture only. No keys are printed in normal tests or builds.
         std::puts(bridge->key.toRawUTF8());
         std::fflush(stdout);
+        struct Fixture : juce::Timer {
+            explicit Fixture(ClipperAudioProcessor& processor) : source(processor) {}
+            ClipperAudioProcessor& source;
+            void timerCallback() override {
+                juce::AudioBuffer<float> block(2, 480);
+                block.clear();
+                block.setSample(0, 0, .25f);
+                juce::MidiBuffer events;
+                source.processBlock(block, events);
+            }
+        } fixture(p);
+        if (local) fixture.startTimer(10);
         juce::MessageManager::getInstance()->runDispatchLoop();
         return 0;
     }
@@ -77,6 +114,8 @@ int main(int argc, char** argv) {
     auto* messages = juce::MessageManager::getInstance();
     std::thread client([&] {
         const auto allowed = ToneBridge::origin(Client::riff);
+        check(request("take/start/" + takeId, bridge->key).startsWith("HTTP/1.1 400"),
+              "tone-only session cannot record");
         check(request("state", key).startsWith("HTTP/1.1 403"), "reject stale key");
         check(request("state", bridge->key, allowed, "POST", "other.example").startsWith("HTTP/1.1 400"), "host");
         check(request("preset/paranoid", bridge->key, "https://example.org").startsWith("HTTP/1.1 403"), "origin");
