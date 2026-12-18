@@ -1,8 +1,8 @@
 // Clipper — portable DSP core (M13.6 — the ten-band graphic EQ).
 //
 // EqModel: the "Decade" — a homage to the ten-band pedal graphic EQs, and the
-// board's first EQ voice. TEN gyrator band legs summed around one inverting
-// op-amp stage, plus a GAIN slider in front and a VOLUME slider behind.
+// board's first EQ voice. NINE gyrator band legs summed around one inverting
+// op-amp stage and a top shelf, plus a GAIN slider in front and a VOLUME slider behind.
 //
 // TOPOLOGY (transcribed — see docs §72.1 for the sourced/derived/reconstructed
 // table). The reference ten-band's own schematic is NOT reachable from this
@@ -76,10 +76,11 @@
 // characteristic impedance √(L/C1). So each band here is laid out the way a
 // real one is: one shared Z0, and L = Z0/(2πf0), C1 = 1/(2πf0·Z0).
 //
-// NOT CARRIED ACROSS, and named so it is not read as an oversight: the GE-7's
-// TOP band has no gyrator at all — a bare 47 n + 820 Ω series RC. That is a
-// GE-7 fact, and whether the ten-band reference does the same is unknown, so
-// all ten bands here are gyrator legs.
+// The M108S manual specifies the 16 kHz control as a +/-12 dB high shelf.
+// Nine gyrator-like resonant legs are followed by a reciprocal first-order shelf.
+// Its 16 kHz half-gain turnover is a reconstruction, not a traced MXR circuit:
+// https://www.jimdunlop.com/content/manuals/M108S.pdf (specifications, page 2).
+// The GE-7-derived bell network and its proportional-Q XFAIL remain unchanged.
 //
 // LINEAR AND TIME-INVARIANT: no nonlinearity anywhere, so NO oversampling and
 // zero latency — the phaser precedent (§12). `setOversampling` is accepted and

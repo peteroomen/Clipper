@@ -1,23 +1,7 @@
 // Main-thread audio engine (M3): a selectable source (built-in test tone or
 // live guitar input) -> Clipper RAT worklet -> output.
 import {
-  AMP_PARAM_VOLUME,
-  AMP_PARAM_BASS,
-  AMP_PARAM_MIDDLE,
-  AMP_PARAM_TREBLE,
-  AMP_PARAM_BRIGHT,
-  AMP_PARAM_CAB,
-  AMP_PARAM_CHORUS_SPEED,
-  AMP_PARAM_CHORUS_DEPTH,
-  AMP_PARAM_CHORUS_MODE,
-  AMP_PARAM_REVERB,
-  AMP_PARAM_JCM_GAIN,
-  AMP_PARAM_JCM_PRESENCE,
-  AMP_PARAM_JCM_MASTER,
-  AMP_PARAM_ORANGE_FAC,
-  AMP_PARAM_MESA_MODE,
-  AMP_PARAM_MESA_RECTIFIER,
-  AMP_PARAM_MESA_POWERMODE,
+  AMP_PARAM_ID,
   AMP_MODEL_INDEX,
   EQ_BAND_PARAMS,
   WORKLET_URL,
@@ -34,6 +18,7 @@ import type {
 } from './rig';
 import { CAB_BUILTIN_INDEX } from './rig';
 import { resampleMono } from './cab';
+import { CabCompiler } from './cab-compiler';
 import { TUNER_FRAME_SIZE, analyzePitch, type TunerReading } from './tuner';
 
 export type { SourceKind };
@@ -86,6 +71,8 @@ export function toChainPayload(pedals: PedalInstance[]): ChainPedal[] {
 }
 
 export interface StartOptions {
+  signal?: AbortSignal;
+  onError?: (message: string) => void;
   source: SourceKind;
   deviceId?: string; // preferred audio input (live only)
   inputTrim: number; // 0..1 knob position, rig-level pre-pedal input trim
@@ -152,10 +139,10 @@ export interface Engine {
   setOversampling(factor: number): void;
   setAmpBypass(on: boolean): void; // amp power off = bypass
   // Cab expansion: swap the BUILT-IN cab IR (click-free in the worklet).
-  setCabBuiltin(which: 'clean212' | 'brit412' | 'orange412' | 'tweed8'): void;
+  setCabBuiltin(which: 'clean212' | 'brit412' | 'orange412' | 'tweed8'): Promise<void>;
   // Cab expansion: load a user IR (engine-rate mono samples). The buffer is
   // TRANSFERRED to the worklet; the core peak-normalizes it.
-  loadCustomIr(samples: Float32Array): void;
+  loadCustomIr(samples: Float32Array): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -179,17 +166,51 @@ export function detectPitch(samples: Float32Array, sampleRate: number): TunerRea
 
 export async function startEngine(opts: StartOptions): Promise<Engine> {
   const context = new AudioContext();
+  let node: AudioWorkletNode | null = null;
+  let stream: MediaStream | null = null;
+  let osc: OscillatorNode | null = null;
+  let sourceNode: AudioNode | null = null;
+  let renderCapacity: RenderCapacityLike | null = null;
+  let stopped = false;
+  let compiler: CabCompiler | null = null;
+  let cabGeneration = 0;
+  const cleanup = async () => {
+    stopped = true;
+    compiler?.dispose();
+    compiler = null;
+    opts.signal?.removeEventListener('abort', onAbort);
+    if (renderCapacity) {
+      renderCapacity.onupdate = null;
+      try { renderCapacity.stop(); } catch { /* already stopped */ }
+    }
+    try { osc?.stop(); } catch { /* not started / already stopped */ }
+    sourceNode?.disconnect();
+    node?.disconnect();
+    if (node) { node.port.onmessage = null; node.onprocessorerror = null; node.port.close?.(); }
+    stream?.getTracks().forEach(track => track.stop());
+    if (context.state !== 'closed') await context.close();
+  };
+  const onAbort = () => { void cleanup(); };
+  const checkActive = () => {
+    if (stopped || opts.signal?.aborted) throw new DOMException('Audio startup cancelled', 'AbortError');
+  };
+  opts.signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+  checkActive();
   await context.resume();
   await context.audioWorklet.addModule(WORKLET_URL);
 
+  checkActive();
+
   // Output is STEREO from M6.3 on: the amp's chorus stage produces a dry/wet
   // (or vibrato) pair. Off/chorus-off collapses to identical channels.
-  const node = new AudioWorkletNode(context, 'clipper-processor', {
+  node = new AudioWorkletNode(context, 'clipper-processor', {
     numberOfInputs: 1,
     numberOfOutputs: 1,
     outputChannelCount: [2],
   });
 
+  const worklet = node;
   // Wait for the processor to finish instantiating the WASM module, capturing
   // its initial latency.
   let latencySamples = 0;
@@ -198,7 +219,7 @@ export async function startEngine(opts: StartOptions): Promise<Engine> {
       () => reject(new Error('worklet did not become ready in time')),
       5000
     );
-    node.port.onmessage = (e) => {
+    worklet.port.onmessage = (e) => {
       const d = e.data;
       if (d?.type === 'ready') {
         latencySamples = d.latencySamples ?? 0;
@@ -211,41 +232,46 @@ export async function startEngine(opts: StartOptions): Promise<Engine> {
     };
   });
 
+  checkActive();
+  worklet.onprocessorerror = () => { opts.onError?.('Audio processor stopped. Stop and start the rig to recover.'); void cleanup(); };
+
+  compiler = new CabCompiler();
+  const prepareCab = async (request: { builtin?: number; samples?: Float32Array }) => {
+    const generation = ++cabGeneration;
+    const prepared = await compiler!.compile(context.sampleRate, request);
+    if (stopped || generation !== cabGeneration) return;
+    worklet.port.postMessage({ type: 'cabPrepared', ...prepared }, [prepared.re.buffer, prepared.im.buffer]);
+  };
   const engine: Engine = {
     context,
     node,
     latencySamples,
     setChain(pedals) {
-      node.port.postMessage({ type: 'chain', pedals: toChainPayload(pedals) });
+      worklet.port.postMessage({ type: 'chain', pedals: toChainPayload(pedals) });
     },
     setPedalParam(pedalId, id, value) {
-      node.port.postMessage({ type: 'param', unit: 'pedal', pedalId, id, value });
+      worklet.port.postMessage({ type: 'param', unit: 'pedal', pedalId, id, value });
     },
     setPedalBypass(pedalId, on) {
-      node.port.postMessage({ type: 'bypass', unit: 'pedal', pedalId, on });
+      worklet.port.postMessage({ type: 'bypass', unit: 'pedal', pedalId, on });
     },
     setAmpParam(id, value) {
-      node.port.postMessage({ type: 'param', unit: 'amp', id, value });
+      worklet.port.postMessage({ type: 'param', unit: 'amp', id, value });
     },
     setAmpModel(type) {
-      node.port.postMessage({ type: 'ampModel', model: AMP_MODEL_INDEX[type] });
+      worklet.port.postMessage({ type: 'ampModel', model: AMP_MODEL_INDEX[type] });
     },
     setInputTrim(knob) {
-      node.port.postMessage({ type: 'input', gain: trimKnobToGain(knob) });
+      worklet.port.postMessage({ type: 'input', gain: trimKnobToGain(knob) });
     },
     setOversampling(factor) {
-      node.port.postMessage({ type: 'oversampling', factor });
+      worklet.port.postMessage({ type: 'oversampling', factor });
     },
     setAmpBypass(on) {
-      node.port.postMessage({ type: 'bypass', unit: 'amp', on });
+      worklet.port.postMessage({ type: 'bypass', unit: 'amp', on });
     },
-    setCabBuiltin(which) {
-      node.port.postMessage({ type: 'cab', builtin: CAB_BUILTIN_INDEX[which] });
-    },
-    loadCustomIr(samples) {
-      // Transfer the buffer (zero-copy) to the worklet; the core peak-normalizes.
-      node.port.postMessage({ type: 'cab', custom: samples }, [samples.buffer]);
-    },
+    setCabBuiltin(which) { return prepareCab({ builtin: CAB_BUILTIN_INDEX[which] }); },
+    loadCustomIr(samples) { return prepareCab({ samples }); },
     stop: async () => {}, // replaced below once the source is wired
   };
 
@@ -255,7 +281,7 @@ export async function startEngine(opts: StartOptions): Promise<Engine> {
 
   // After ready, keep listening for post-oversampling latency updates, the
   // periodic input peak-meter reports, and (M7) tuner frames to run detection on.
-  node.port.onmessage = (e) => {
+  worklet.port.onmessage = (e) => {
     const d = e.data;
     if (d?.type === 'latency') {
       engine.latencySamples = d.latencySamples ?? engine.latencySamples;
@@ -277,7 +303,6 @@ export async function startEngine(opts: StartOptions): Promise<Engine> {
   // browser exposes it (Chromium 116+/Electron). Each 'update' carries the audio
   // thread's load over the last interval; forward it to the UI and log a compact
   // diagnostic. Feature-detected so non-Chromium browsers degrade to a fallback.
-  let renderCapacity: RenderCapacityLike | null = null;
   const rcHost = context as unknown as { renderCapacity?: RenderCapacityLike };
   if (opts.onRenderLoad && rcHost.renderCapacity) {
     renderCapacity = rcHost.renderCapacity;
@@ -322,50 +347,18 @@ export async function startEngine(opts: StartOptions): Promise<Engine> {
   engine.setInputTrim(opts.inputTrim);
   engine.setOversampling(opts.oversampling);
   engine.setChain(opts.pedals);
-  engine.setAmpParam(AMP_PARAM_VOLUME, opts.amp.volume);
-  engine.setAmpParam(AMP_PARAM_BASS, opts.amp.bass);
-  engine.setAmpParam(AMP_PARAM_MIDDLE, opts.amp.middle);
-  engine.setAmpParam(AMP_PARAM_TREBLE, opts.amp.treble);
-  engine.setAmpParam(AMP_PARAM_BRIGHT, opts.amp.bright);
-  engine.setAmpParam(AMP_PARAM_CAB, opts.amp.cab);
-  engine.setAmpParam(AMP_PARAM_CHORUS_SPEED, opts.amp.speed);
-  engine.setAmpParam(AMP_PARAM_CHORUS_DEPTH, opts.amp.depth);
-  engine.setAmpParam(AMP_PARAM_CHORUS_MODE, opts.amp.chorusMode);
-  engine.setAmpParam(AMP_PARAM_REVERB, opts.amp.reverb);
-  // M9.4 JCM800 knobs — sent every start; the C ABI keeps both amp voices current,
-  // so these reach the JCM whether or not it is the active model yet.
-  engine.setAmpParam(AMP_PARAM_JCM_GAIN, opts.amp.gain);
-  engine.setAmpParam(AMP_PARAM_JCM_PRESENCE, opts.amp.presence);
-  engine.setAmpParam(AMP_PARAM_JCM_MASTER, opts.amp.master);
-  // M10.3 Orange F.A.C. — its own id, sent every start for the same reason.
-  engine.setAmpParam(AMP_PARAM_ORANGE_FAC, opts.amp.fac);
-  // M10.4 Mesa: MODE / RECTIFIER / POWER MODE, its own three ids. These were
-  // MISSING here, so a rig saved on (say) RED MODERN with a 5U4 came back on the
-  // core's own defaults — the switches silently ignored persisted state.
-  engine.setAmpParam(AMP_PARAM_MESA_MODE, opts.amp.mesaMode);
-  engine.setAmpParam(AMP_PARAM_MESA_RECTIFIER, opts.amp.rectifier);
-  engine.setAmpParam(AMP_PARAM_MESA_POWERMODE, opts.amp.powerMode);
-  // Select the amp voice (default clean120 needs no swap, but sending is harmless
-  // and keeps the worklet's model + reported latency in sync from sample 0). M10.1:
-  // the twin is voice 2. The reverb/speed/depth already sent above reach it (the C
-  // ABI routes reverb id 9 to all three voices and speed/depth to the twin tremolo).
-  // EVERY voice, by table lookup. This was an if/else chain that stopped at
-  // 'rockerverb', so starting with a saved Mesa rig left the engine on voice 0
-  // (the Clean 120) while the UI drew a Dual Rectifier: the tone knobs still did
-  // something, and GAIN / MASTER / PRESENCE / MODE / RECT / POWER — every id the
-  // Clean 120 ignores — did nothing at all. AMP_MODEL_INDEX is keyed by AmpType,
-  // so a new voice cannot be half-added here; sending voice 0 is harmless and
-  // keeps the worklet's model and reported latency in sync from sample 0.
+  // Registry-driven: a newly typed parameter cannot be omitted on cold start.
+  for (const name of Object.keys(AMP_PARAM_ID) as (keyof typeof AMP_PARAM_ID)[]) {
+    engine.setAmpParam(AMP_PARAM_ID[name], opts.amp[name]);
+  }
   engine.setAmpModel(opts.ampType);
   engine.setAmpBypass(!opts.ampEngaged);
 
   // Cab: the worklet's amp_create loads the Clean 2x12 by default. Apply the
   // rig's choice: brit412 -> built-in swap; custom -> load the IR if present,
   // else leave the default clean212 (App has already noted the fallback).
-  if (opts.cabModel === 'brit412') {
-    engine.setCabBuiltin('brit412');
-  } else if (opts.cabModel === 'orange412') {
-    engine.setCabBuiltin('orange412');
+  if (opts.cabModel !== 'custom') {
+    await engine.setCabBuiltin(opts.cabModel);
   } else if (opts.cabModel === 'custom' && opts.customIr && opts.customIr.samples.length) {
     // Resample the stored IR to THIS session's engine rate, then load a copy (the
     // transfer detaches the buffer, so never hand out the persisted samples).
@@ -374,13 +367,11 @@ export async function startEngine(opts: StartOptions): Promise<Engine> {
       opts.customIr.sampleRate,
       context.sampleRate
     );
-    engine.loadCustomIr(atRate.slice());
+    await engine.loadCustomIr(atRate.slice());
   }
 
   // Build the source and connect the graph.
-  let stream: MediaStream | null = null;
-  let osc: OscillatorNode | null = null;
-  let sourceNode: AudioNode;
+  checkActive();
 
   if (opts.source === 'live') {
     // Disable ALL browser DSP — echo cancellation / noise suppression / AGC
@@ -398,6 +389,7 @@ export async function startEngine(opts: StartOptions): Promise<Engine> {
       audio: audioConstraints,
       video: false,
     });
+    checkActive();
     sourceNode = context.createMediaStreamSource(stream);
   } else {
     osc = new OscillatorNode(context, { type: 'sine', frequency: 220 });
@@ -407,27 +399,10 @@ export async function startEngine(opts: StartOptions): Promise<Engine> {
 
   sourceNode.connect(node).connect(context.destination);
 
-  engine.stop = async () => {
-    if (renderCapacity) {
-      renderCapacity.onupdate = null;
-      try {
-        renderCapacity.stop();
-      } catch {
-        /* already stopped / context closing */
-      }
-      renderCapacity = null;
-    }
-    if (osc) {
-      osc.stop();
-      osc.disconnect();
-    }
-    sourceNode.disconnect();
-    node.disconnect();
-    if (stream) {
-      for (const track of stream.getTracks()) track.stop();
-    }
-    await context.close();
-  };
-
+  engine.stop = cleanup;
   return engine;
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 }

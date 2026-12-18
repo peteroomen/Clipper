@@ -43,6 +43,12 @@ This file is read by Claude Code at the start of every session. It captures conv
 
 - **Standalone tone bridge** (ADR 028). Off by default. See `docs/TONE-BRIDGE.md` for pairing, commands and the local test panel. The Riff and Verse web clients are separate future work.
 
+- **2026-09-06 audit PR 3/4:** corrected Champ feedback, screen/preamp supply routing and component values; Decade top slider is a high shelf. Earlier no-feedback claims are superseded by docs §78 and `docs/work/2026-09-06-audit-model-accuracy.md`. Circuit corrections change tone; hardware comparison remains outstanding.
+
+- **2026-09-06 audit PR 2/4:** Worker cabinet compiler with exact output-equivalent, allocation-free spectrum installation; pooled pedal retirement; abortable audio lifecycle; explicit assistant stream failure/cancel/timeout; Champ volume smoothing; native prepared scratch and 60 s tail. See `docs/work/2026-09-06-audit-audio-reliability.md`, docs §77.
+
+- **2026-09-06 audit PR 1/4:** synchronous rig commits prevent batched assistant edits from overwriting one another; startup and assistant amp/cab routing use shared registries, including Champ volume and Tweed 1×8. See `docs/work/2026-09-06-audit-rig-consistency.md` and docs §76.
+
 > **Update this section at the end of every session.**
 
 - **In flight (2026-08-25): the "Decade" TEN-BAND GRAPHIC EQ — M13.6, the board's FIRST EQ and the FIRST PEDAL WITH MORE THAN THREE CONTROLS** (docs **§72**, no ADR, `docs/work/2026-08-23-mxr-10-band-eq.md`, branch `claude/roadmap-priorities-kok3vx`). Pedal type `eq`, slot **14** (`PEDAL_TYPE_COUNT` → 15), SILVER accent, wordmark "Decade", `EQ Nº1 · TEN BAND`. Wired end to end (core, C ABI `eq_*`, worklet, web face + a new `Fader` widget + tokens + assistant + an `eq worklet` spec, native engine + APVTS + `PedalCard`, and its own case in `identical_core_test`). **ALL FIVE GOLDENS UNCHANGED, nothing blessed** (0 files changed under `core/tests/goldens/`). Core ctest **38 → 40 entries, 40/40**; repo XFAIL ledgers **6 → 7**. Native **3/3**; Playwright **86**; node 15/10/12; electron 20; WASM artifact rebuilt (**109** hashed inputs, was 107).

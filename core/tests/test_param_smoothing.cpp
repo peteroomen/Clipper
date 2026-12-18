@@ -58,6 +58,7 @@
 #include "clipper/dsp/Ac30Amp.h"
 #include "clipper/dsp/AmpModel.h"
 #include "clipper/dsp/Jcm800Amp.h"
+#include "clipper/dsp/ChampAmp.h"
 #include "clipper/dsp/TwinAmp.h"
 
 using clipper::test::maxStep;
@@ -286,6 +287,18 @@ void checkNoStartupRamp(const char* unit, const std::vector<Knob>& knobs, bool e
 
 int main() {
     clipper::test::requireAssertsLive();
+
+    // Low-level input keeps clipping edges from hiding an unsmoothed Champ step.
+    StepSlewConfig champConfig;
+    champConfig.amplitude = 0.001;
+    champConfig.positions = 8;
+    std::unique_ptr<clipper::dsp::ChampAmp> champ;
+    const auto champStep = measureStepSlew(champConfig,
+        [&] { champ = std::make_unique<clipper::dsp::ChampAmp>(); champ->setOversampling(4); champ->prepare(48000, 128); champ->setParameter(0, 0.10f); },
+        [&] { champ->setParameter(0, 0.20f); },
+        [&](const float* in, float* out, int n) { champ->process(in, out, n); });
+    std::printf("Champ low-level volume step: %.3fx (before 13.814x)\n", champStep.ratio);
+    check(champStep.ratio < kBarBigJump, "Champ volume step must be smoothed");
 
     using J = clipper::dsp::Jcm800Amp;
     using T = clipper::dsp::TwinAmp;

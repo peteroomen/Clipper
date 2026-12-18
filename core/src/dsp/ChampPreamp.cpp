@@ -14,30 +14,43 @@ ChampPreamp::ChampPreamp() {
 }
 
 // The two preamp nodes hang off the power section's B1 through the transcribed
-// 1 k / 10 k decoupling pair. Solved self-consistently (each stage's current sets
+// 10 k / 22 k decoupling pair. Solved self-consistently (each stage's current sets
 // the drop that sets its own rail) rather than guessed, once per prepare.
 void ChampPreamp::solveRails() {
-    double b2 = b1_, b3 = b1_;
-    for (int it = 0; it < 200; ++it) {
-        TriodeStage::Config ca = v1a_.config();
-        TriodeStage::Config cb = v1b_.config();
-        ca.bPlus = b3;
-        cb.bPlus = b2;
-        v1a_.configure(ca);
-        v1b_.configure(cb);
+    // Solve the scalar load line before preparing recursive state. Repeatedly
+    // preparing/settling both triodes inside a rail iteration is unnecessary.
+    const auto current = [](double rail, const TriodeStage::Config& c) {
+        double lo = 0.0, hi = rail / c.Ra;
+        for (int it = 0; it < 60; ++it) {
+            const double i = (lo + hi) * 0.5;
+            const double tubeI = TriodeStage::korenPlateCurrent(rail - i * c.Ra, -i * c.Rk, c.tube);
+            if (i > tubeI) hi = i; else lo = i;
+        }
+        return (lo + hi) * 0.5;
+    };
+    auto ca = v1a_.config(), cb = v1b_.config();
+    const double source = screenRail_ > 0.0 ? screenRail_ : b1_;
+    const double resistance = kRdecB3 + (screenRail_ > 0.0 ? 0.0 : kRdecB2);
+    double lo = 1.0, hi = source;
+    for (int it = 0; it < 60; ++it) {
+        const double rail = (lo + hi) * 0.5;
+        const double load = current(rail, ca) + current(rail, cb);
+        if (rail + resistance * load > source) hi = rail; else lo = rail;
+    }
+    rail1a_ = rail1b_ = (lo + hi) * 0.5;
+    // Refine using the settled grid-conduction current as well. The scalar
+    // estimate above omits the tiny DC grid current; the prepared stages do not.
+    for (int it = 0; it < 12; ++it) {
+        ca.bPlus = cb.bPlus = rail1a_;
+        v1a_.configure(ca); v1b_.configure(cb);
         v1a_.prepare(sampleRate_, maxBlockSize_);
         v1b_.prepare(sampleRate_, maxBlockSize_);
-        // Ohm's law on each plate load gives the stage current at its own rail.
-        const double ia = (b3 - v1a_.quiescentPlateVoltage()) / kRa;
-        const double ib = (b2 - v1b_.quiescentPlateVoltage()) / kRa;
-        const double nb2 = b1_ - (ia + ib) * kRdecB2;   // both currents cross the 1 k
-        const double nb3 = nb2 - ia * kRdecB3;          // only V1A crosses the 10 k
-        if (std::abs(nb2 - b2) < 1e-9 && std::abs(nb3 - b3) < 1e-9) { b2 = nb2; b3 = nb3; break; }
-        b2 += 0.5 * (nb2 - b2);
-        b3 += 0.5 * (nb3 - b3);
+        const double load = idleCurrent();
+        const double residual = source - resistance * load - rail1a_;
+        if (std::abs(residual) < 1e-8) break;
+        rail1a_ += residual / (1.0 + resistance * load / rail1a_);
+        rail1b_ = rail1a_;
     }
-    rail1a_ = b3;
-    rail1b_ = b2;
 }
 
 void ChampPreamp::setMainRail(double b1Volts) {
@@ -51,38 +64,25 @@ void ChampPreamp::prepare(double sampleRate, int maxBlockSize) {
 
     TriodeStage::Config a;
     a.Ra = kRa; a.Rk = kRk; a.Ck = kCk;
-    a.Rg = kRgStopper;            // the input jack's 68 k
+    a.Rg = kRgStopper;            // input 1: two 68 k resistors in parallel
     a.Cc = kCcIn;                 // 25 nF in
     a.Rgl = kVolPot;              // V1A's load IS the volume pot
     a.topology = TriodeStage::Topology::CommonCathode;
     v1a_.configure(a);
 
     TriodeStage::Config b;
-    // V1B's cathode is UNBYPASSED, and that is the stock 5F1 — not an omission.
-    // Fender left it that way deliberately: the 1.5 kOhm carries the full cathode
-    // current unbypassed, which is local negative feedback (cathode degeneration)
-    // and halves the stage's gain. Adding a bypass cap here is one of the most
-    // common 5F1 MODS precisely because it buys "a gain and treble boost" — i.e.
-    // the modders are changing it, which is the evidence it ships without one.
-    //
-    // THE ONE COMPONENT-LEVEL SOURCE FOR THIS AMP GETS IT WRONG. valtyr/rust-5f1's
-    // capacitor table carries `C_K1B: 25uF`, and docs §73.1 already records TWO
-    // other errors in that same file (it omits the 6V6's own cathode bypass cap,
-    // and its 100 Ohm supply lands the plate node 15 V above Fender's measured
-    // 305 V). This is the third, and it is the one that mattered: shipping the cap
-    // put 5.95 dB of extra drive on the 6V6 grid and made the amp distort about
-    // twice as early as it should. Field report 2026-08-28, docs §75.
-    //
-    // Measured: bypassed 59.42x, unbypassed 30.00x, against the analytic
-    // mu*RL/(RL+rp+(mu+1)*Rk) = 29.9x. clipper_champ_tests asserts the unbypassed
-    // figure so nobody "restores" the cap thinking the gain loss is a bug.
-    b.Ra = kRa; b.Rk = kRk; b.Ck = kCkV1b;
+    // Parallel 1.5 k / 22 k shunt plus feedback Norton current in the cathode
+    // KCL. The V1B cathode is unbypassed on the original Fender drawing.
+    b.Ra = kRa; b.Rk = kRkLoaded; b.Ck = kCkV1b;
     b.Rg = 0.0;                   // no grid stopper on V1B in the 5F1
-    b.Cc = kCcInter;              // 20 nF out, into the 6V6's 1 M grid leak
+    b.Cc = kCcInter;              // 20 nF out, into the 6V6's 220 k grid leak
     b.Rgl = kRgl;
     b.topology = TriodeStage::Topology::CommonCathode;
     v1b_.configure(b);
 
+    volumeSm_.prepare(0.008, sampleRate_);
+    volumeSm_.setTarget(wiper_);
+    primed_ = false;
     solveRails();   // configures + prepares both stages at their solved rails
 }
 
@@ -97,23 +97,26 @@ void ChampPreamp::setParameter(int paramId, float value) {
         // BARE audio taper — the pot is its own grid leak, so there is no wiper
         // load to correct for (see the header, and §68's loaded-vs-bare rule).
         wiper_ = pot::audioTaperWiper(volumeKnob_);
+        volumeSm_.setTarget(wiper_);
     }
 }
 
 void ChampPreamp::reset() {
+    volumeSm_.reset();
     v1a_.reset();
     v1b_.reset();
 }
 
 void ChampPreamp::process(const float* in, float* out, int numFrames) {
+    if (!primed_) { volumeSm_.reset(); primed_ = true; }
     int off = 0;
     while (off < numFrames) {
         const int n = std::min(maxBlockSize_, numFrames - off);
         v1a_.process(in + off, scratch_.data(), n);
         // The VOLUME pot sits BETWEEN the two stages, so it sets how hard V1B is
         // driven — this amp's only knob is a gain control, not an output level.
-        const float w = static_cast<float>(wiper_);
-        for (int i = 0; i < n; ++i) scratch_[static_cast<size_t>(i)] *= w;
+        for (int i = 0; i < n; ++i)
+            scratch_[static_cast<size_t>(i)] *= static_cast<float>(volumeSm_.next());
         v1b_.process(scratch_.data(), out + off, n);
         off += n;
     }

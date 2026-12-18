@@ -600,6 +600,8 @@ void ClipperAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     // prepare() rebuilds the SELECTED cab at the new rate from the engine's own
     // source, so a built-in survives a rate change with no work here.
     engine_.prepare(sampleRate, juce::jmax(1, samplesPerBlock));
+    monoScratch_.assign(static_cast<size_t>(juce::jmax(1, samplesPerBlock)), 0.0f);
+    rightScratch_.assign(monoScratch_.size(), 0.0f);
     // A CUSTOM IR does need re-reading: the samples the engine holds were resampled
     // to the OLD engine rate, and re-decoding the file at the new one beats letting
     // the convolver linearly resample them again. No audio thread is running inside
@@ -634,19 +636,17 @@ void ClipperAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     updateLatency(p);
 
     // Mono source = input channel 0 (or silence if the host gave us no input).
-    const float* in = numIn > 0 ? buffer.getReadPointer(0) : nullptr;
-    static thread_local std::vector<float> monoIn;
-    monoIn.assign(static_cast<size_t>(numFrames), 0.0f);
-    if (in) std::copy(in, in + numFrames, monoIn.begin());
-
-    // Engine writes stereo into channels 0 (L) and 1 (R). Guard for a mono-out
-    // host by pointing R at a scratch buffer.
-    float* outL = numOut > 0 ? buffer.getWritePointer(0) : monoIn.data();
-    static thread_local std::vector<float> scratchR;
-    scratchR.assign(static_cast<size_t>(numFrames), 0.0f);
-    float* outR = numOut > 1 ? buffer.getWritePointer(1) : scratchR.data();
-
-    engine_.process(monoIn.data(), outL, outR, numFrames);
+    if (monoScratch_.empty()) { buffer.clear(); return; }
+    for (int offset = 0; offset < numFrames;) {
+        const int n = std::min(numFrames - offset, static_cast<int>(monoScratch_.size()));
+        const float* in = numIn > 0 ? buffer.getReadPointer(0, offset) : nullptr;
+        if (in) std::copy(in, in + n, monoScratch_.begin());
+        else std::fill_n(monoScratch_.data(), n, 0.0f);
+        float* outL = numOut > 0 ? buffer.getWritePointer(0, offset) : monoScratch_.data();
+        float* outR = numOut > 1 ? buffer.getWritePointer(1, offset) : rightScratch_.data();
+        engine_.process(monoScratch_.data(), outL, outR, n);
+        offset += n;
+    }
 
     // Clear any output channels beyond the stereo pair.
     for (int ch = 2; ch < numOut; ++ch) buffer.clear(ch, 0, numFrames);
