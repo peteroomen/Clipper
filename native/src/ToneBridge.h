@@ -10,7 +10,7 @@ namespace clipper::native {
 // thread. Create and destroy the session on that same thread.
 class ToneBridge final : private juce::Thread {
 public:
-    enum class Client { panel, riff, verse };
+    enum class Client { panel, riff, verse, verseLocal };
     using Handler = std::function<juce::String(const juce::String&)>;
     static constexpr int port = 48763;
     static const char* origin(Client);

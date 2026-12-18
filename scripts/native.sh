@@ -4,7 +4,7 @@
 # especially with the tube amps (heaviest DSP; native runs them fastest).
 #
 #   bash scripts/native.sh          # configure+build the Standalone, then launch
-#   bash scripts/native.sh --plugins  # also build VST3 + AU (for Logic etc.)
+#   bash scripts/native.sh --plugins  # also build VST3 + AU (to INSTALL them: scripts/plugins.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -23,7 +23,7 @@ if [[ "${1:-}" == "--plugins" ]]; then
   echo "==> Building Standalone + VST3 + AU"
   cmake --build native/build --config Release -j
   echo "==> Plugins in native/build/Clipper_artefacts/Release/{VST3,AU}"
-  echo "    AU into Logic: cp -R native/build/Clipper_artefacts/Release/AU/Clipper.component ~/Library/Audio/Plug-Ins/Components/ && auval -v aufx Clp1 Clpr"
+  echo "    To install them for Logic and validate the AU: bash scripts/plugins.sh"
 else
   echo "==> Building Standalone"
   cmake --build native/build --config Release -j --target Clipper_Standalone

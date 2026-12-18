@@ -52,9 +52,17 @@ int main(int argc, char** argv) {
     check(control("preset/downtown").isNotEmpty() && p.cabChoice() == CAB_CLEAN212
           && p.chainOrder().empty(), "clean board");
     check(control("undo") == before, "restore clean changes");
-    auto bridge = ToneBridge::start(Client::panel, ToneControls(p));
+    check(control("preset/rhythm").contains("Twin Sixty-Five")
+          && p.chainOrder() == std::vector<int>{PEDAL_COMP}, "compressed rhythm");
+    check(control("undo") == before, "restore rhythm");
+    check(control("preset/fills").contains("AC30") && p.chainOrder().empty(), "fills");
+    check(control("undo") == before, "restore fills");
+    check(control("preset/texture").isNotEmpty() && p.cabChoice() == CAB_TWEED8, "texture");
+    check(control("undo") == before, "restore texture");
+    const bool local = argc == 2 && juce::String(argv[1]) == "--verse-local";
+    auto bridge = ToneBridge::start(local ? Client::verseLocal : Client::panel, ToneControls(p));
     check(bridge != nullptr, "bridge listen");
-    if (argc == 2 && juce::String(argv[1]) == "--panel") {
+    if (local || (argc == 2 && juce::String(argv[1]) == "--panel")) {
         // Explicit developer fixture only. No keys are printed in normal tests or builds.
         std::puts(bridge->key.toRawUTF8());
         std::fflush(stdout);
