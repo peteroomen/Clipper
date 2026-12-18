@@ -1,51 +1,6 @@
-// Clipper native shell — the neumorphic PEDAL BOARD editor (native parity).
-//
-// A doctrine-compliant (docs §17) board, laid out LEFT TO RIGHT exactly like the
-// web's Board.tsx — the arrangement the user asked to keep:
-//
-//   [INPUT] ~~ | [pedal] ~~ [pedal] ~~ ... ~~ [+ ADD] | ~~ [AMP]
-//              ^-------- the SCROLLING pedalboard --------^
-//
-// joined by neumorphic PATCH CABLES: sagging rubber tubes running jack to jack,
-// drawn behind the enclosures so each plug reads as entering its socket.
-//
-// SCROLLING BOARD (superseding the grow-the-window judgment call). The parity pass
-// made the window's minimum width track the board, so adding pedals shoved the
-// window wider until a five-pedal rig needed ~1622 px of desk. The user asked for
-// the opposite: a fixed window and a board that scrolls, "that way we can have n
-// pedals". So the pedal strip now lives in a horizontally scrollable viewport while
-// the INPUT card and the AMP face stay pinned outside it — the two things you want
-// on screen at all times are exactly the two ends of the signal path. The window
-// minimum is a plain 1040x560 again, whatever the board holds.
-//
-// The pedals stand on a RAIL: a channel milled into the porcelain bench carrying a
-// ribbed rubber mat (skin::drawBoardRail). It scrolls with them, and it is what
-// makes an overflowing board read as a board running off the edge of the bench
-// rather than as cards that ran out of room.
-//
-// The board is DYNAMIC (this is the parity work). Cards come from the processor's
-// chain order, and the user can:
-//   * ADD    — the gear tray lists every pedal type not already on the board;
-//   * REMOVE — the ✕ chip on each card;
-//   * SWAP   — the ⇄ chip, listing the types not on the board;
-//   * MOVE   — the ◀ ▶ chips, or by DRAGGING a card's ⠿ grip: the card reorders
-//              live under the pointer, exactly as the web board does.
-// Every edit goes through the processor's chain state, so it round-trips with the
-// session, and the engine applies it through the 6 ms declick fade.
-//
-// The AMP stays fixed at the end of the chain, a single card whose FACE switches
-// with the amp-voice choice (Eight Hundred gold / Twin silver-blue / Thirty copper
-// / Clean 120 red), mirroring the web Amp faces.
-//
-// All controls stay 100% APVTS-attached; the drawing lives in ClipperLookAndFeel
-// and PedalCard.
-//
-// THEMES (visual pass 3). The editor ships the web's light AND dark token contexts.
-// It follows the OS through juce::DarkModeSettingListener, and a small top-bar chip
-// cycles Auto → Light → Dark as a manual override. The choice is persisted in a
-// juce::PropertiesFile in the app config dir — it is a look, not audio, so it is
-// deliberately NOT an APVTS parameter and never reaches a host's automation or its
-// session state. The PEDALS stay pinned dark in both themes (web parity).
+// Clipper's native rack. The input and amp stay pinned to the ends of the
+// signal path while the pedalboard scrolls. Board edits use the processor's
+// chain state and declick fade. Theme preferences stay outside host automation.
 
 #ifndef CLIPPER_NATIVE_PLUGIN_EDITOR_H
 #define CLIPPER_NATIVE_PLUGIN_EDITOR_H
@@ -145,8 +100,7 @@ public:
     void movePedal(int from, int to);  // live-reorder, declicked by the engine
 
     // Scroll the board to `proportion` of its overflow (0 = hard left, 1 = hard
-    // right). A no-op when the board fits. The headless snapshot tool uses this to
-    // photograph a mid-scroll board; nothing in the shipped UI calls it.
+    // right). A no-op when the board fits.
     void setBoardScroll(double proportion);
     // How much board is hidden right now (0 when it fits) — the snapshot tool's
     // assertion that a scene really does overflow.
@@ -193,6 +147,9 @@ private:
     skin::ThemeMode themeMode_{skin::ThemeMode::Auto};
 
     // INPUT card.
+    void paintMeter(juce::Graphics&);
+    int litSegments_ = 0, overloadTicks_ = 0, refreshTick_ = 0;
+    juce::Rectangle<int> meter_;
     NeuKnob inputTrim_;
     std::unique_ptr<SliderAttach> inputTrimAttach_;
 
@@ -204,6 +161,11 @@ private:
     BoardEdgeFade boardFade_;
     juce::OwnedArray<PedalCard> cards_;
     ChipButton trayAdd_{"+ ADD PEDAL"};
+    ChipButton quickAdd_[3];
+    ChipButton scrollBack_{ChipButton::Icon::Left}, scrollForward_{ChipButton::Icon::Right};
+    void updateScrollButtons();
+    juce::Rectangle<int> quickPanel_;
+    bool revealLast_ = false;
     int boardVersion_ = -1;
     int draggingCard_ = -1;
     // Where the dragging pointer sits in VIEWPORT space. Auto-scroll moves the
@@ -269,7 +231,10 @@ private:
     bool showBright_ = true;
     bool showMode_ = true;
 
+    juce::Rectangle<int> grille_;
+    int panelDivider_ = 0;
     juce::Label buildStamp_;
+    juce::TooltipWindow tips_{this, 650};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ClipperAudioProcessorEditor)
 };

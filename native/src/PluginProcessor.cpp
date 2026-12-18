@@ -635,6 +635,13 @@ void ClipperAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     engine_.updateParams(p);
     updateLatency(p);
 
+    // Meter the same post-trim mono input that feeds the pedalboard.
+    if (numIn > 0 && numFrames > 0 && meterActive_.load(std::memory_order_relaxed)) {
+        const float peak = buffer.getMagnitude(0, 0, numFrames) * trimKnobToGain(p.inputTrim);
+        if (peak > inputPeak_.load(std::memory_order_relaxed))
+            inputPeak_.store(peak, std::memory_order_relaxed);
+    }
+
     // Mono source = input channel 0 (or silence if the host gave us no input).
     if (monoScratch_.empty()) { buffer.clear(); return; }
     for (int offset = 0; offset < numFrames;) {

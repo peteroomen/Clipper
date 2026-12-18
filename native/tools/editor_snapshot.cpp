@@ -23,6 +23,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <algorithm>
 #include <vector>
 
 #include "PluginEditor.h"
@@ -66,10 +67,36 @@ bool writeTestIr(const juce::File& f) {
     return w->writeFromAudioSampleBuffer(buf, 0, 512);
 }
 
+// Check siblings in their own coordinate space. A pedal may be scrolled
+// out of view, but its controls must always fit inside its enclosure.
+void checkControls(juce::Component& parent, const char* scene) {
+    using namespace clipper::native;
+    std::vector<juce::Rectangle<int>> controls;
+    for (auto* child : parent.getChildren()) {
+        if (!child->isVisible()) continue;
+        if (dynamic_cast<NeuKnob*>(child) || dynamic_cast<ModeSwitch*>(child) ||
+            dynamic_cast<LeverToggle*>(child) || dynamic_cast<PowerControl*>(child) ||
+            dynamic_cast<Footswitch*>(child) || dynamic_cast<ChipButton*>(child) ||
+            dynamic_cast<juce::ComboBox*>(child)) {
+            const auto r = child->getBounds();
+            if (!parent.getLocalBounds().contains(r) || r.getWidth() < 16 || r.getHeight() < 16 ||
+                std::any_of(controls.begin(), controls.end(),
+                            [r](const auto& other) { return r.intersects(other); })) {
+                std::printf("FAILED %s control bounds %s\n", scene, r.toString().toRawUTF8());
+                ++failures;
+            }
+            controls.push_back(r);
+        } else {
+            checkControls(*child, scene);
+        }
+    }
+}
+
 void shoot(clipper::native::ClipperAudioProcessorEditor& ed, const juce::File& dir,
            const char* file, const char* label) {
     ed.refreshFromState();  // synchronous board/face rebuild + relayout
     ed.resized();
+    checkControls(ed, file);
     juce::File out = dir.getChildFile(file);
     if (writeSnapshot(ed, out)) {
         std::printf("wrote %s  (%s)\n", out.getFullPathName().toRawUTF8(), label);
@@ -83,19 +110,49 @@ void shoot(clipper::native::ClipperAudioProcessorEditor& ed, const juce::File& d
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI juceInit;
 
+    const bool checkOnly = argc > 1 && juce::String(argv[1]) == "--check-layout";
     juce::File outDir = (argc > 1) ? juce::File::getCurrentWorkingDirectory().getChildFile(
                                          juce::String(argv[1]))
                                    : juce::File::getCurrentWorkingDirectory();
-    outDir.createDirectory();
+    if (!checkOnly) outDir.createDirectory();
 
     using namespace clipper::native;
+    const bool standalone = argc > 2 && juce::String(argv[2]) == "--standalone";
+    if (standalone)
+        juce::AudioProcessor::setTypeOfNextNewPlugin(juce::AudioProcessor::wrapperType_Standalone);
     ClipperAudioProcessor proc;
+    proc.setRateAndBufferSizeDetails(48000.0, 512);
     proc.prepareToPlay(48000.0, 512);
 
     // A richer default scene for the shots (does not touch the shipped plugin).
     setParam(proc.apvts, pid::reverb, 0.30f);
 
     auto editor = std::make_unique<ClipperAudioProcessorEditor>(proc);
+
+    if (checkOnly) {
+        const bool hasBridge = std::any_of(editor->getChildren().begin(), editor->getChildren().end(),
+            [](auto* c) { return dynamic_cast<ChipButton*>(c) && c->getName() == "Bridge"; });
+        if (standalone != hasBridge) ++failures;
+        std::vector<int> all;
+        for (int type = 0; type < PEDAL_TYPE_COUNT; ++type)
+            if (pedalHasFace(type)) all.push_back(type);
+        for (auto size : {juce::Point<int>(1040, 560), juce::Point<int>(1360, 640),
+                          juce::Point<int>(2400, 1200)}) {
+            editor->setSize(size.x, size.y);
+            for (const auto& chain : {std::vector<int>{}, ClipperAudioProcessor::defaultChain(), all}) {
+                proc.setChainOrder(chain);
+                for (int i = 0; i < AMP_MODEL_COUNT; ++i) {
+                    setParam(proc.apvts, pid::ampModel, (float)i);
+                    editor->refreshFromState();
+                    editor->resized();
+                    checkControls(*editor, proc.ampModelChoices()[i].toRawUTF8());
+                    if ((editor->boardOverflow() > 0) != (chain == all)) ++failures;
+                }
+            }
+        }
+        std::printf("Layout checks completed with %d failures\n", failures);
+        return failures == 0 ? 0 : 1;
+    }
 
     // ---- 1. NATIVE PARITY scenes ---------------------------------------------
     // The shipped default board: one RAT, guitar straight into the amp.
@@ -216,16 +273,16 @@ int main(int argc, char** argv) {
         const char* file;
         const char* label;
     };
-    // EVERY voice, not the first four. This list was stale in exactly the way the
-    // editor's own selector was — three voices existed and were never photographed,
-    // so no visual pass ever looked at the Dual Rectifier's panel.
     const Voice voices[] = {{0, "clipper_native_clean120.png", "Clean 120"},
                             {1, "clipper_native_eight_hundred.png", "Eight Hundred"},
                             {2, "clipper_native_twin.png", "Twin Sixty-Five"},
                             {3, "clipper_native_thirty.png", "Thirty"},
                             {4, "clipper_native_overdrive.png", "Overdrive 120"},
                             {5, "clipper_native_rockerverb.png", "Rocker Verb"},
-                            {6, "clipper_native_mesa.png", "Dual Rectifier"}};
+                            {6, "clipper_native_mesa.png", "Dual Rectifier"},
+                            {7, "clipper_native_cadet.png", "Cadet"}};
+    static_assert(sizeof(voices) / sizeof(voices[0]) == AMP_MODEL_COUNT,
+                  "Add a snapshot scene for each amp voice");
 
     proc.setChainOrder({PEDAL_RAT, PEDAL_SD});
     editor->setSize(1360, 640);
@@ -314,6 +371,20 @@ int main(int argc, char** argv) {
               "Cellar at the last detent - OCT+DRY, named rather than \"100\"");
         setParam(proc.apvts, pid::dropAmount, 0.0f);
     }
+
+    // Dense layout at minimum host size and a three-pedal spread.
+    editor->setThemeMode(skin::ThemeMode::Light, false);
+    editor->setSize(1040, 560);
+    proc.setChainOrder({PEDAL_EQ});
+    setParam(proc.apvts, pid::eqOn, 1);
+    setParam(proc.apvts, pid::ampModel, 6);
+    shoot(*editor, outDir, "native_compact_eq.png", "Decade and Dual Rectifier");
+    editor->setThemeMode(skin::ThemeMode::Dark, false);
+    editor->setSize(1480, 660);
+    proc.setChainOrder({PEDAL_TS, PEDAL_MUFF, PEDAL_DELAY});
+    for (auto id : {pid::tsOn, pid::muffOn, pid::delayOn}) setParam(proc.apvts, id, 1);
+    setParam(proc.apvts, pid::ampModel, 1);
+    shoot(*editor, outDir, "native_stack.png", "Eight Hundred with three pedals");
 
     // ---- 5. the CAB / IR PICKER, in BOTH themes (2026-07-31) -----------------
     // The chip sits under the Cab lever on the amp card and says which cabinet is in

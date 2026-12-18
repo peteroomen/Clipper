@@ -174,6 +174,10 @@ class ClipperAudioProcessor : public juce::AudioProcessor,
                               private juce::AudioProcessorValueTreeState::Listener,
                               private juce::AsyncUpdater {
 public:
+    void watchInput(bool enabled) noexcept {
+        meterActive_.store(enabled, std::memory_order_relaxed);
+    }
+    float takeInputPeak() noexcept { return inputPeak_.exchange(0, std::memory_order_relaxed); }
     ClipperAudioProcessor();
     ~ClipperAudioProcessor() override;
 
@@ -276,6 +280,8 @@ public:
     void retireCab() { engine_.retireCab(); }
 
 private:
+    std::atomic<bool> meterActive_{false};
+    std::atomic<float> inputPeak_{0};
     // Rebuild the selected cab into the engine's spare pair. `immediate` performs
     // the swap on the spot instead of arming it for the audio thread's fade zero,
     // and is legal ONLY where no audio thread is running (the constructor,

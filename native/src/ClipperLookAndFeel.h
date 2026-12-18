@@ -1,35 +1,6 @@
-// Clipper native shell — the neumorphic LookAndFeel + widget kit (native visual
-// pass). This is the native translation of the web design language the user loves
-// (web/src/styles/{tokens,pedal,amp,board}.css, doctrine docs/DEVELOPMENT.md §17):
-// a LIGHT porcelain BENCH on which sit DARK-CHASSIS neumorphic "island" cards.
-// Identity per section is carried by a small-area ACCENT colour (RAT red, SD-1
-// yellow, Eight Hundred gold, Twin silver-blue, Thirty copper, Clean 120 red), a
-// morphology cue and a knowing name — never a full-body hue (§17).
-//
-// CSS→JUCE recipe translation (values taken verbatim from the CSS):
-//   * The bench            = --ground #E5E3DE (light theme root).
-//   * A raised card        = the pedal's dark-island interior: --panel-grad
-//                            linear-gradient(160deg,#292c32,#222529); the light-
-//                            theme .pedal.raised box-shadow (16px18px34 warm cast +
-//                            3px4px10 tighter cast + inset 1px light top rim + inset
-//                            1px dark edge) → two juce::DropShadow passes + rim/edge
-//                            strokes.
-//   * A recessed well      = inset dark(top-left) + light(bottom-right) shadow pair.
-//   * A sculpted knob      = --cap-edge body (dual outer shadow) + knurl ring +
-//                            --cap dome (inset rim) + ink pointer + the floating
-//                            270° VALUE ARC (accent fill over --arc-track) with the
-//                            numeric readout beneath — the web Knob anatomy.
-//   * Lit LED / jewel      = accent fill + a soft outer glow (box-shadow 0 0 14px).
-//
-// Visual pass 3 adds the second token context: the editor now ships BOTH themes,
-// exactly as the web does (tokens.css light `:root` + the dark
-// `prefers-color-scheme` root). The bench, the amp panel, the rail, the top bar and
-// the input card all resolve the current theme; the PEDALS stay pinned dark in both,
-// which is the web behaviour (pedal.css pins .pedal to the dark values on every
-// theme). See skin::ThemeMode below. No font-file assets: the condensed hero
-// wordmarks are approximated with a boldened, horizontally-compressed system font
-// (JUCE built-in Font handling), which reads as the web's Anton marks without
-// bundling/decompressing a woff2.
+// Native hardware controls. The light and dark themes change the work
+// surface and amp panel. The toolbar and input stay dark, and pedal enamel
+// follows the effect colour. All artwork uses JUCE paths and system fonts.
 
 #ifndef CLIPPER_NATIVE_LOOK_AND_FEEL_H
 #define CLIPPER_NATIVE_LOOK_AND_FEEL_H
@@ -295,6 +266,7 @@ public:
     // Which token context the dial paints in (web parity: amp knobs resolve the
     // LIGHT tokens, pedal knobs the pinned-dark ones). Default dark.
     void setScheme(const skin::Scheme&);
+    void showTrimDb() { trimDb_ = true; refreshReadout(); }
     juce::Slider& slider() { return slider_; }
     void resized() override;
 
@@ -303,6 +275,7 @@ private:
     juce::Slider slider_;
     juce::Label nameLabel_, valueLabel_;
     juce::Colour accent_{skin::accent(skin::AccentId::Rat)};
+    bool trimDb_ = false;
     bool dimmed_{false};
     const skin::Scheme* scheme_{nullptr};  // set in ctor (darkIsland)
     double lastTickValue_{0.0};            // ui-sound detent tracking
@@ -361,8 +334,12 @@ private:
 // A small neumorphic CHIP button — the board.css `.rack-btn` / `.tray-add` family:
 // a rounded cap-edge pill with a dual shadow that inverts to an inset one while
 // held. Used for the per-card reorder/swap/remove rack and the gear tray.
-class ChipButton : public juce::Component {
+class ChipButton : public juce::Component, public juce::SettableTooltipClient {
 public:
+    enum class Icon { None, Grip, Left, Right, Swap, Remove };
+    explicit ChipButton(Icon);
+    void mouseEnter(const juce::MouseEvent&) override { repaint(); }
+    void mouseExit(const juce::MouseEvent&) override { repaint(); }
     explicit ChipButton(const juce::String& text = {});
     void setText(const juce::String& t) { text_ = t; repaint(); }
     void setTint(juce::Colour c) { tint_ = c; repaint(); }
@@ -379,6 +356,7 @@ public:
     void mouseUp(const juce::MouseEvent&) override;
 
 private:
+    Icon icon_ = Icon::None;
     juce::String text_;
     juce::Colour tint_{skin::inkDim};
     bool enabled_{true};
