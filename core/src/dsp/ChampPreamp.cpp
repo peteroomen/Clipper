@@ -83,6 +83,9 @@ void ChampPreamp::prepare(double sampleRate, int maxBlockSize) {
     b.topology = TriodeStage::Topology::CommonCathode;
     v1b_.configure(b);
 
+    volumeSm_.prepare(0.008, sampleRate_);
+    volumeSm_.setTarget(wiper_);
+    primed_ = false;
     solveRails();   // configures + prepares both stages at their solved rails
 }
 
@@ -97,23 +100,26 @@ void ChampPreamp::setParameter(int paramId, float value) {
         // BARE audio taper — the pot is its own grid leak, so there is no wiper
         // load to correct for (see the header, and §68's loaded-vs-bare rule).
         wiper_ = pot::audioTaperWiper(volumeKnob_);
+        volumeSm_.setTarget(wiper_);
     }
 }
 
 void ChampPreamp::reset() {
+    volumeSm_.reset();
     v1a_.reset();
     v1b_.reset();
 }
 
 void ChampPreamp::process(const float* in, float* out, int numFrames) {
+    if (!primed_) { volumeSm_.reset(); primed_ = true; }
     int off = 0;
     while (off < numFrames) {
         const int n = std::min(maxBlockSize_, numFrames - off);
         v1a_.process(in + off, scratch_.data(), n);
         // The VOLUME pot sits BETWEEN the two stages, so it sets how hard V1B is
         // driven — this amp's only knob is a gain control, not an output level.
-        const float w = static_cast<float>(wiper_);
-        for (int i = 0; i < n; ++i) scratch_[static_cast<size_t>(i)] *= w;
+        for (int i = 0; i < n; ++i)
+            scratch_[static_cast<size_t>(i)] *= static_cast<float>(volumeSm_.next());
         v1b_.process(scratch_.data(), out + off, n);
         off += n;
     }

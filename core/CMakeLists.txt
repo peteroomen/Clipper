@@ -566,10 +566,7 @@ if(NOT EMSCRIPTEN)
     #   verified: block A fails, block B still passes (B is the fidelity guard).
     add_executable(clipper_cab_swap_tests tests/test_cab_swap.cpp)
     target_link_libraries(clipper_cab_swap_tests PRIVATE clipper_c_api)
-    if(NOT MSVC)
-        # -UNDEBUG keeps assert() live in the Release build.
-        target_compile_options(clipper_cab_swap_tests PRIVATE -Wall -Wextra -UNDEBUG)
-    endif()
+    clipper_add_test_flags(clipper_cab_swap_tests)
     add_test(NAME clipper_cab_swap_tests COMMAND clipper_cab_swap_tests)
 
     # --- Audit finding 6: valve-amp parameter smoothing (docs §35) -------------

@@ -36,6 +36,7 @@ import type { RigController } from './assistant/tools';
 import { Board } from './components/Board';
 import { InputStage } from './components/InputStage';
 import { Chat } from './components/Chat';
+import { CabCompiler } from './cab-compiler';
 
 import './styles/tokens.css';
 import './styles/base.css';
@@ -70,6 +71,14 @@ export default function App() {
   }
 
   const [running, setRunning] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const startAbortRef = useRef<AbortController | null>(null);
+  const startGeneration = useRef(0);
+  useEffect(() => () => {
+    startGeneration.current++;
+    startAbortRef.current?.abort();
+    void engineRef.current?.stop();
+  }, []);
   const [status, setStatus] = useState('idle');
   const [sampleRate, setSampleRate] = useState<number | null>(null);
   const [latencySamples, setLatencySamples] = useState(0);
@@ -138,6 +147,10 @@ export default function App() {
     const w = window as unknown as { __CLIPPER_TEST__?: Record<string, unknown> };
     w.__CLIPPER_TEST__ = {
       ...(w.__CLIPPER_TEST__ ?? {}),
+      prepareCab: async (sampleRate: number, request: { builtin?: number; samples?: Float32Array }) => {
+        const compiler = new CabCompiler();
+        try { return await compiler.compile(sampleRate, request); } finally { compiler.dispose(); }
+      },
       getRig: () => rigRef.current,
       serializeRig,
       deserializeRig,
@@ -356,7 +369,8 @@ export default function App() {
     const engine = engineRef.current;
     if (!engine) return;
     const atRate = await customIrAtRate(ir, engine.context.sampleRate);
-    engine.loadCustomIr(atRate.slice()); // slice: the transfer detaches the buffer
+    if (engine !== engineRef.current || rigRef.current.amp.cabModel !== 'custom') return;
+    await engine.loadCustomIr(atRate.slice()); // slice: the transfer detaches the buffer
   }
 
   // Select a cab (built-in or the already-loaded custom). Updates the rig and, if
@@ -373,9 +387,9 @@ export default function App() {
       // than as a list of names: the previous form enumerated clean212/brit412 by
       // hand, so adding the orange412 (M10.3) updated the rig and silently never
       // reached the engine. AVAILABLE_CABS is the one list that defines them.
-      engineRef.current?.setCabBuiltin(cab);
+      void engineRef.current?.setCabBuiltin(cab).catch(error => setCabNote('Cabinet unchanged: ' + error.message));
     } else if (customIrRef.current) {
-      void loadCustomIntoEngine(customIrRef.current);
+      void loadCustomIntoEngine(customIrRef.current).catch(error => setCabNote('Cabinet unchanged: ' + error.message));
     }
   }
 
@@ -486,11 +500,17 @@ export default function App() {
   // ---- transport ----
 
   async function handleStart() {
-    if (running) return;
+    if (engineRef.current || startAbortRef.current) return;
+    const abort = new AbortController();
+    startAbortRef.current = abort;
+    const generation = ++startGeneration.current;
+    setStarting(true);
     setStatus('starting…');
     const r = rigRef.current;
     try {
       const engine = await startEngine({
+        signal: abort.signal,
+        onError: message => { setRunning(false); setStatus(message); engineRef.current = null; },
         source: r.source,
         deviceId: r.source === 'live' && deviceId ? deviceId : undefined,
         inputTrim: r.input.trim,
@@ -509,7 +529,23 @@ export default function App() {
         onTuner: handleTuner,
         onRenderLoad: setEngineLoad,
       });
+      if (abort.signal.aborted || generation !== startGeneration.current) {
+        await engine.stop();
+        return;
+      }
       engineRef.current = engine;
+      // Knob/assistant changes made while permission or WASM was pending must win.
+      const current = rigRef.current;
+      if (current !== r) {
+        engine.setInputTrim(current.input.trim);
+        engine.setOversampling(current.oversampling);
+        engine.setChain(current.pedals);
+        for (const name of Object.keys(AMP_PARAM_ID) as AmpParamName[])
+          engine.setAmpParam(AMP_PARAM_ID[name], current.amp.params[name]);
+        engine.setAmpModel(current.amp.type);
+        engine.setAmpBypass(!current.amp.engaged);
+        setCabModel(current.amp.cabModel);
+      }
       setSampleRate(engine.context.sampleRate);
       setBaseLatency(engine.context.baseLatency ?? null);
       setOutputLatency(
@@ -520,15 +556,19 @@ export default function App() {
       setRunning(true);
       if (r.source === 'live') void refreshDevices();
     } catch (err) {
-      setStatus('error: ' + (err as Error).message);
+      if (generation === startGeneration.current && !abort.signal.aborted)
+        setStatus('error: ' + (err as Error).message);
+    } finally {
+      if (startAbortRef.current === abort) { startAbortRef.current = null; setStarting(false); }
     }
   }
 
   async function handleStop() {
+    startGeneration.current++;
+    startAbortRef.current?.abort();
     const engine = engineRef.current;
-    if (!engine) return;
-    await engine.stop();
     engineRef.current = null;
+    if (engine) await engine.stop();
     setRunning(false);
     setStatus('stopped');
     setInputPeak(null);
@@ -647,11 +687,11 @@ export default function App() {
                   type="button"
                   className="btn primary"
                   onClick={handleStart}
-                  disabled={running}
+                  disabled={running || starting}
                 >
                   Start audio
                 </button>
-                <button type="button" className="btn" onClick={handleStop} disabled={!running}>
+                <button type="button" className="btn" onClick={handleStop} disabled={!running && !starting}>
                   Stop
                 </button>
               </div>
@@ -664,7 +704,7 @@ export default function App() {
                   aria-label="Source"
                   value={rig.source}
                   onChange={(e) => setSource(e.target.value as SourceKind)}
-                  disabled={running}
+                  disabled={running || starting}
                 >
                   <option value="test">Test tone (220 Hz)</option>
                   <option value="live">Live input (guitar / interface)</option>
@@ -680,7 +720,7 @@ export default function App() {
                     aria-label="Input device"
                     value={deviceId}
                     onChange={(e) => setDeviceId(e.target.value)}
-                    disabled={running}
+                    disabled={running || starting}
                   >
                     <option value="">Default</option>
                     {devices.map((d) => (

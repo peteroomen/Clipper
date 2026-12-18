@@ -1316,6 +1316,49 @@ int amp_prepare_cab_custom(void* handle, const float* ir_ptr, int ir_len) {
     return 1;
 }
 
+// Dedicated worker compiler. No amp/tube state is constructed here. The spectra
+// use the very same normalization, FFT, precision and partition order as prepare.
+EMSCRIPTEN_KEEPALIVE
+void* cab_compile(float sampleRate, int builtin, const float* samples, int length) {
+    if (!std::isfinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000 ||
+        length < 0 || length > 16384 || (length > 0 && !samples)) return nullptr;
+    std::vector<float> ir;
+    if (length > 0) {
+        for (int i = 0; i < length; ++i) if (!std::isfinite(samples[i])) return nullptr;
+        ir.assign(samples, samples + length);
+        clipper::dsp::peakNormalizeIR(ir, sampleRate);
+    } else {
+        if (builtin < 0 || builtin > 3) return nullptr;
+        ir = builtin == 1 ? clipper::dsp::generateBrit4x12IR(sampleRate)
+           : builtin == 2 ? clipper::dsp::generateOrange4x12IR(sampleRate)
+           : builtin == 3 ? clipper::dsp::generateTweed1x8IR(sampleRate)
+                          : clipper::dsp::generateDefaultCab2x12IR(sampleRate);
+    }
+    auto* prepared = new clipper::dsp::CabConvolver();
+    prepared->prepare(sampleRate, ir.data(), static_cast<int>(ir.size()), sampleRate);
+    return prepared;
+}
+EMSCRIPTEN_KEEPALIVE
+int cab_compiled_partitions(void* handle) { return handle ? static_cast<clipper::dsp::CabConvolver*>(handle)->numPartitions() : 0; }
+EMSCRIPTEN_KEEPALIVE
+const double* cab_compiled_real(void* handle) { return handle ? static_cast<clipper::dsp::CabConvolver*>(handle)->spectrumReal() : nullptr; }
+EMSCRIPTEN_KEEPALIVE
+const double* cab_compiled_imag(void* handle) { return handle ? static_cast<clipper::dsp::CabConvolver*>(handle)->spectrumImag() : nullptr; }
+EMSCRIPTEN_KEEPALIVE
+void cab_compiled_destroy(void* handle) { delete static_cast<clipper::dsp::CabConvolver*>(handle); }
+EMSCRIPTEN_KEEPALIVE
+void amp_reserve_cab_upload(void* handle) {
+    if (!handle) return;
+    auto* c = static_cast<AmpChain*>(handle);
+    for (auto& pair : c->cabs) { pair.l.reservePrepared(128); pair.r.reservePrepared(128); }
+}
+EMSCRIPTEN_KEEPALIVE
+int amp_install_cab_spectra(void* handle, const double* re, const double* im, int partitions) {
+    if (!handle) return 0;
+    auto& pair = static_cast<AmpChain*>(handle)->inactive();
+    return pair.l.installPrepared(re, im, partitions) && pair.r.installPrepared(re, im, partitions);
+}
+
 // Make the most recently prepared cab the live one. This is the ONLY part of a cab
 // change that touches the render path: one integer write, no allocation, no FFT, no
 // loop. Safe to call from inside process() — the worklet calls it at the declick

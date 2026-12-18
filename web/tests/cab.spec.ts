@@ -20,6 +20,8 @@ test('cab select: brit412 renders darker highs than clean212', async ({ page }) 
 
   const result = await page.evaluate(async () => {
     const sampleRate = 48000;
+    const compile = (window as any).__CLIPPER_TEST__.prepareCab;
+    const cabs = await Promise.all([compile(sampleRate, { builtin: 0 }), compile(sampleRate, { builtin: 1 })]);
     const seconds = 0.5;
 
     async function render(brit: boolean): Promise<Float32Array> {
@@ -44,7 +46,7 @@ test('cab select: brit412 renders darker highs than clean212', async ({ page }) 
         node.port.postMessage({ type: 'param', unit: 'amp', id: 0, value: 0.4 }); // vol unity
         node.port.postMessage({ type: 'param', unit: 'amp', id: 3, value: 0.5 }); // treble flat
         // Select the cab; the built-in swap echoes latency (our delivery barrier).
-        node.port.postMessage({ type: 'cab', builtin: brit ? 1 : 0 });
+        node.port.postMessage({ type: 'cabPrepared', ...cabs[brit ? 1 : 0] });
       });
       const osc = new OscillatorNode(ctx, { type: 'sine', frequency: 6500 });
       osc.connect(node).connect(ctx.destination);
@@ -83,6 +85,8 @@ test('cab upload: output is convolved by the uploaded comb IR', async ({ page })
 
   const result = await page.evaluate(async (wavBytes) => {
     const sampleRate = 48000;
+    const compile = (window as any).__CLIPPER_TEST__.prepareCab;
+    const cabs = await Promise.all([compile(sampleRate, { builtin: 0 }), compile(sampleRate, { builtin: 1 })]);
     const seconds = 0.5;
     const length = Math.floor(sampleRate * seconds);
 
@@ -91,6 +95,7 @@ test('cab upload: output is convolved by the uploaded comb IR', async ({ page })
     const bytes = new Uint8Array(wavBytes);
     const decoded = await decodeCtx.decodeAudioData(bytes.buffer.slice(0));
     const ir = decoded.getChannelData(0).slice();
+    const customCab = await compile(sampleRate, { samples: ir });
     const irLen = ir.length; // capture BEFORE the transfer detaches ir.buffer
 
     const ctx = new OfflineAudioContext(1, length, sampleRate);
@@ -115,7 +120,7 @@ test('cab upload: output is convolved by the uploaded comb IR', async ({ page })
       node.port.postMessage({ type: 'param', unit: 'amp', id: 2, value: 0.5 }); // mid flat
       node.port.postMessage({ type: 'param', unit: 'amp', id: 3, value: 0.5 }); // treble flat
       // Load the custom IR (transfer). amp_load_custom_ir peak-normalizes it.
-      node.port.postMessage({ type: 'cab', custom: ir }, [ir.buffer]);
+      node.port.postMessage({ type: 'cabPrepared', ...customCab });
     });
 
     // Two tones: 400 Hz sits on a comb PEAK, 500 Hz on a comb NOTCH (200 Hz-spaced
@@ -183,6 +188,8 @@ test('cab swap: no pop when the swap lands mid-note (declick continuity)', async
 
   const result = await page.evaluate(async () => {
     const sampleRate = 48000;
+    const compile = (window as any).__CLIPPER_TEST__.prepareCab;
+    const cabs = await Promise.all([compile(sampleRate, { builtin: 0 }), compile(sampleRate, { builtin: 1 })]);
     const seconds = 1.0;
 
     async function render(swap: boolean): Promise<Float32Array> {
@@ -204,7 +211,7 @@ test('cab swap: no pop when the swap lands mid-note (declick continuity)', async
         node.port.onmessage = (e: MessageEvent) => { if (e.data?.type === 'latency') resolve(); };
         node.port.postMessage({ type: 'bypass', unit: 'pedal', on: true });
         node.port.postMessage({ type: 'param', unit: 'amp', id: 0, value: 0.4 });
-        node.port.postMessage({ type: 'cab', builtin: 1 });
+        node.port.postMessage({ type: 'cabPrepared', ...cabs[1] });
       });
 
       if (swap) {
@@ -212,7 +219,7 @@ test('cab swap: no pop when the swap lands mid-note (declick continuity)', async
         // and the convolver's FDL full. suspend() parks the offline render so the
         // port message lands deterministically before resume.
         ctx.suspend(0.5).then(async () => {
-          node.port.postMessage({ type: 'cab', builtin: 0 });
+          node.port.postMessage({ type: 'cabPrepared', ...cabs[0] });
           await new Promise((r) => setTimeout(r, 50));
           await ctx.resume();
         });
@@ -299,6 +306,8 @@ test('four edits in one declick fade window: all land at output zero', async ({ 
 
   const result = await page.evaluate(async () => {
     const sampleRate = 48000;
+    const compile = (window as any).__CLIPPER_TEST__.prepareCab;
+    const cabs = await Promise.all([compile(sampleRate, { builtin: 0 }), compile(sampleRate, { builtin: 1 })]);
     const seconds = 1.0;
     const RAT = { id: 'rat-1', type: 'rat', params: { distortion: 0.85, filter: 0.4, level: 0.9 } };
     const TS = { id: 'ts-1', type: 'ts', params: { distortion: 0.5, filter: 0.5, level: 0.7 } };
@@ -323,7 +332,7 @@ test('four edits in one declick fade window: all land at output zero', async ({ 
           pedals: [{ ...RAT, engaged: true }, { ...TS, engaged: true }],
         });
         node.port.postMessage({ type: 'param', unit: 'amp', id: 0, value: 0.4 });
-        node.port.postMessage({ type: 'cab', builtin: 1 });
+        node.port.postMessage({ type: 'cabPrepared', ...cabs[1] });
         // Sentinel LAST, purely as the delivery barrier. `chain`, `param` and `cab`
         // all stage silently — none of them echoes `latency` from the message
         // handler (only `bypass` and `oversampling` do; a cab's echo comes from
@@ -340,7 +349,7 @@ test('four edits in one declick fade window: all land at output zero', async ({ 
           node.port.postMessage({ type: 'chain', pedals: [{ ...RAT, engaged: true }] }); // remove ts-1
           node.port.postMessage({ type: 'chain', pedals: [] });                          // remove rat-1 too
           node.port.postMessage({ type: 'bypass', unit: 'amp', on: true });               // amp power off
-          node.port.postMessage({ type: 'cab', builtin: 0 });                             // and a cab swap
+          node.port.postMessage({ type: 'cabPrepared', ...cabs[0] });                             // and a cab swap
           await new Promise((r) => setTimeout(r, 50));
           await ctx.resume();
         });

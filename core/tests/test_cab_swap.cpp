@@ -55,6 +55,7 @@
 #include "clipper/dsp/CabIR.h"
 
 #include <cassert>
+#include "support/AssertsLive.h"
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -513,7 +514,41 @@ void testDegenerateCallsAreSafe() {
 
 }  // namespace
 
+// The compiler is the old, independently exercised prepare path. Installation
+// must preserve its samples exactly, including after reusing a dirty FDL.
+void testPreparedSpectra() {
+    using clipper::dsp::CabConvolver;
+    CabConvolver installed, reference;
+    const float identity = 1.0f;
+    installed.prepare(48000, &identity, 1, 48000);
+    installed.reservePrepared(128);
+    float input[137], actual[137], expected[137];
+    double maxError = 0;
+    for (int length : {1, 4096, 16384, 1024, 1}) {
+        std::vector<float> ir(static_cast<size_t>(length));
+        for (int i = 0; i < length; ++i) ir[i] = static_cast<float>(std::cos(i * 0.21) * std::exp(-i / 700.0) * 0.005);
+        reference.prepare(48000, ir.data(), length, 48000);
+        {
+            AllocScope scope;
+            assert(installed.installPrepared(reference.spectrumReal(), reference.spectrumImag(), reference.numPartitions()));
+            assert(scope.count() == 0);
+        }
+        for (int b = 0; b < 200; ++b) {
+            for (int i = 0; i < 137; ++i) input[i] = static_cast<float>(std::sin((b * 137 + i) * 0.17) * 0.1);
+            installed.process(input, actual, 137);
+            reference.process(input, expected, 137);
+            for (int i = 0; i < 137; ++i) maxError = std::max(maxError, std::abs(double(actual[i] - expected[i])));
+        }
+    }
+    assert(maxError == 0.0);
+    assert(!installed.installPrepared(nullptr, nullptr, 128));
+    assert(!installed.installPrepared(reference.spectrumReal(), reference.spectrumImag(), 129));
+    std::printf("Prepared spectrum upload: 0 allocations, max audio error %.9g over 137000 samples, including dirty reuse\n", maxError);
+}
+
 int main() {
+    clipper::test::requireAssertsLive();
+    testPreparedSpectra();
     // Warm stdio and the standard library's one-off allocations before any counted
     // region, so nothing unrelated lands in a measurement.
     // Unbuffered, so a failing assert still shows the measurements that led to it.

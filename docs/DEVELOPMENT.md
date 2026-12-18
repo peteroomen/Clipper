@@ -16604,3 +16604,14 @@ but reverting the default to 0.20 also turns it red (P2). Both restore green.
 Startup now sends every AMP_PARAM_ID entry, including Champ volume (17), and routes every builtin cabinet, including Tweed 1×8 (3). The old startup left the Champ at core volume 0.50 instead of saved 0.10 (16 dB louder on the audit stimulus).
 
 Rig commands synchronously publish their resulting immutable state to the current ref before requesting a React render. Consecutive tools see prior changes even when React batches the entire turn. Unsupported amp/cab selections return errors and successful receipts check accepted state. Schemas use AVAILABLE_AMP_TYPES/AVAILABLE_CABS. The actual controller and startup paths run in `npm run test:unit` (web), now included in CI. No core DSP changed.
+
+
+## 77. September audit — audio reliability
+
+Supersedes §30's worklet preparation limitation: the main audio client owns a dedicated cabinet Worker (`web/public/cab-compiler.js`), which invokes the same C++ normalization and partition FFT. `CabConvolver::reservePrepared` runs at worklet startup; `installPrepared` only validates/copies at most 128×256 complex bins and clears reserved state. Commit remains one integer flip at the declick zero. Tests prove zero allocations and exact output equality. Worker requests carry serial IDs and stale selections cannot replace a newer cabinet. Raw cabinet messages are no longer accepted by the worklet; offline tests compile spectra through the same worker first. Native keeps its existing message-thread prepare/commit/retire path.
+
+Retired pedal handles are pooled by type and reused after reset until AudioContext destruction. This removes callback frees but does not move fresh pedal creation/oversampling preparation off the render thread. Pool storage follows each type's historical peak concurrent usage.
+
+Champ volume uses an 8 ms per-sample smoother, with deferred startup snap and reset. The audit's low-level step ratio is 13.814× before, 0.967× after. Steady tone/goldens stay unchanged. Native processor scratch is allocated during prepareToPlay and larger blocks are chunked without allocation. A conservative 60 s host tail covers the delay's 0.92-feedback decay.
+
+Startup owns failure cleanup, cancellation and a single in-flight attempt; the App reconciles edits made while awaiting readiness/permission. Assistant streams must complete, report upstream SSE errors, reject incomplete commands and support explicit stop/120 s timeout. These paths are exercised without paid API calls by `npm run test:unit`.

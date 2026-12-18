@@ -62,6 +62,13 @@ public:
 
     int partitionSize() const { return partition_; }
     int numPartitions() const { return numPartitions_; }
+    const double* spectrumReal() const { return irRe_.data(); }
+    const double* spectrumImag() const { return irIm_.data(); }
+    // Allocation is allowed only at engine startup. Later installation copies
+    // bounded, precompiled spectra and resets history; it never plans an FFT.
+    void reservePrepared(int maxPartitions);
+    bool installPrepared(const double* re, const double* im, int partitions);
+
 
     // Reset the running state (input history, frequency-domain delay line, both
     // FIFOs) to silence without reloading the IR. Re-seeds the output FIFO with the

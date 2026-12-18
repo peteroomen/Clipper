@@ -18,6 +18,7 @@ export interface ApiMessage {
 }
 
 export interface RunCallbacks {
+  signal?: AbortSignal;
   onTextDelta: (delta: string) => void; // streamed assistant text
   onToolChips: (chips: string[]) => void; // applied tool calls for one turn
   onNotice: (kind: 'refusal' | 'truncated', text: string) => void;
@@ -63,10 +64,18 @@ async function streamTurn(
   }
   const blocks: Record<number, WorkBlock> = {};
   let stopReason: string | null = null;
+  let complete = false;
+  const openBlocks = new Set<number>();
 
   function handleEvent(json: Record<string, unknown>) {
     const type = json.type as string;
-    if (type === 'content_block_start') {
+    if (type === 'error') {
+      const error = json.error as { message?: string } | undefined;
+      throw new AssistantError('unknown', error?.message || 'The assistant stream failed. Please retry.');
+    } else if (type === 'message_stop') {
+      complete = true;
+    } else if (type === 'content_block_start') {
+      openBlocks.add(json.index as number);
       const index = json.index as number;
       const cb = (json.content_block ?? {}) as Record<string, unknown>;
       const block: WorkBlock = { type: cb.type as string };
@@ -98,13 +107,14 @@ async function streamTurn(
         block._json = (block._json ?? '') + ((delta.partial_json as string) ?? '');
       }
     } else if (type === 'content_block_stop') {
+      openBlocks.delete(json.index as number);
       const index = json.index as number;
       const block = blocks[index];
       if (block && block.type === 'tool_use') {
         try {
           block.input = block._json ? JSON.parse(block._json) : {};
         } catch {
-          block.input = {};
+          throw new AssistantError('unknown', 'The assistant sent an incomplete tool command. No commands from this response were applied.');
         }
         delete block._json;
       }
@@ -128,14 +138,15 @@ async function streamTurn(
   }
 
   // Read + split on blank-line-delimited SSE events; within each, use `data:`.
+  try {
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    let sep;
-    while ((sep = buffer.indexOf('\n\n')) !== -1) {
-      const rawEvent = buffer.slice(0, sep);
-      buffer = buffer.slice(sep + 2);
+    let separator;
+    while ((separator = /\r?\n\r?\n/.exec(buffer)) !== null) {
+      const rawEvent = buffer.slice(0, separator.index);
+      buffer = buffer.slice(separator.index + separator[0].length);
       for (const line of rawEvent.split('\n')) {
         if (line.startsWith('data:')) processData(line.slice(5).trim());
       }
@@ -146,6 +157,14 @@ async function streamTurn(
     for (const line of buffer.split('\n')) {
       if (line.startsWith('data:')) processData(line.slice(5).trim());
     }
+  }
+
+  if (!complete || !stopReason || openBlocks.size) {
+    throw new AssistantError('unknown', 'The assistant response was interrupted. Please retry; incomplete commands were not applied.');
+  }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 
   // Materialize the ordered, clean content array (drop internal fields).
@@ -171,21 +190,30 @@ async function requestTurn(
   system: unknown,
   tools: unknown,
   messages: ApiMessage[],
-  onTextDelta: (delta: string) => void
+  onTextDelta: (delta: string) => void,
+  signal?: AbortSignal
 ): Promise<StreamedTurn> {
   // Trim / cap the history for THIS request (see history.ts). The local
   // `messages` array is left intact — the live tool-use loop still echoes full
   // thinking blocks + tool_results; only the outgoing copy is trimmed.
   const outgoing = trimHistory(messages as { role: 'user' | 'assistant'; content: unknown[] }[]);
 
+  const abort = new AbortController();
+  const cancel = () => abort.abort();
+  signal?.addEventListener('abort', cancel, { once: true });
+  if (signal?.aborted) abort.abort();
+  const timer = setTimeout(() => abort.abort(), 120_000);
+  try {
   let resp: Response;
   try {
     resp = await fetch('/api/chat', {
       method: 'POST',
+      signal: abort.signal,
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ system, tools, messages: outgoing }),
     });
   } catch {
+    if (abort.signal.aborted) throw new AssistantError('unknown', signal?.aborted ? 'Reply stopped.' : 'The assistant timed out. Please retry.');
     throw new AssistantError('proxy_unreachable');
   }
 
@@ -206,7 +234,14 @@ async function requestTurn(
   }
   if (!resp.body) throw new AssistantError('unknown', 'The assistant response had no body.');
 
-  return streamTurn(resp.body, onTextDelta);
+  return await streamTurn(resp.body, onTextDelta);
+  } catch (error) {
+    if (abort.signal.aborted) throw new AssistantError('unknown', signal?.aborted ? 'Reply stopped.' : 'The assistant timed out. Please retry.');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  }
 }
 
 // Drive the full tool-use loop over an existing message history (mutated in
@@ -220,7 +255,7 @@ export async function runAssistant(
   cb: RunCallbacks
 ): Promise<ApiMessage[]> {
   for (let iter = 0; iter < MAX_ITERATIONS; iter++) {
-    const turn = await requestTurn(system, tools, messages, cb.onTextDelta);
+    const turn = await requestTurn(system, tools, messages, cb.onTextDelta, cb.signal);
     messages.push({ role: 'assistant', content: turn.content });
 
     if (turn.stopReason === 'tool_use') {
@@ -237,6 +272,7 @@ export async function runAssistant(
       }
       if (chips.length) cb.onToolChips(chips);
       messages.push({ role: 'user', content: results });
+      if (iter === MAX_ITERATIONS - 1) cb.onNotice('truncated', 'I reached the edit limit for this reply. The changes above were applied; ask me to continue.');
       continue; // loop for the model's follow-up
     }
 

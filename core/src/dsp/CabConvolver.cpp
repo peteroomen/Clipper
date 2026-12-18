@@ -145,6 +145,28 @@ void CabConvolver::prepare(double sampleRate, const float* ir, int irLength,
     reset();
 }
 
+void CabConvolver::reservePrepared(int maxPartitions) {
+    const size_t bins = static_cast<size_t>(fftSize_);
+    irRe_.resize(std::max(irRe_.size(), static_cast<size_t>(maxPartitions) * bins));
+    irIm_.resize(irRe_.size());
+    fdlRe_.resize(std::max(fdlRe_.size(), static_cast<size_t>(maxPartitions + 1) * bins));
+    fdlIm_.resize(fdlRe_.size());
+}
+
+bool CabConvolver::installPrepared(const double* re, const double* im, int partitions) {
+    if (!re || !im || partitions < 1 || partitions > 128 || fftSize_ != 256) return false;
+    const size_t count = static_cast<size_t>(partitions) * fftSize_;
+    if (count > irRe_.size() || count + fftSize_ > fdlRe_.size()) return false;
+    for (size_t i = 0; i < count; ++i)
+        if (!std::isfinite(re[i]) || !std::isfinite(im[i])) return false;
+    std::copy_n(re, count, irRe_.data());
+    std::copy_n(im, count, irIm_.data());
+    numPartitions_ = partitions;
+    fdlDepth_ = partitions + 1;
+    reset();
+    return true;
+}
+
 void CabConvolver::reset() {
     std::fill(fdlRe_.begin(), fdlRe_.end(), 0.0);
     std::fill(fdlIm_.begin(), fdlIm_.end(), 0.0);
