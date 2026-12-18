@@ -87,7 +87,7 @@ if (( auval_check )); then
     echo "    AU VALIDATION SUCCEEDED"
   else
     echo "    auval FAILED — see native/build/auval.log (Logic will reject the plugin)" >&2
-    tail -20 native/build/auval.log >&2
+    grep -n -B3 -E "ERROR|FAIL|WARNING" native/build/auval.log | grep -v "PASS" | head -40 >&2
     exit 1
   fi
 fi

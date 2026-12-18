@@ -393,14 +393,19 @@ bool ClipperAudioProcessor::loadCustomIrFile(const juce::File& file) {
     return true;
 }
 
+juce::String ClipperAudioProcessor::cabChoiceName(int choice) {
+    return kCabChoices[juce::jlimit(0, CAB_CHOICE_COUNT - 1, choice)];
+}
+
 juce::String ClipperAudioProcessor::cabLabel() const {
-    switch (cabChoice()) {
-        case CAB_BRIT412:   return kCabChoices[CAB_BRIT412];
-        case CAB_ORANGE412: return kCabChoices[CAB_ORANGE412];
-        case CAB_CUSTOM:  return customIrLabel_.isNotEmpty() ? customIrLabel_
-                                                             : juce::String("Custom IR");
-        default:          return kCabChoices[CAB_CLEAN212];
+    const int c = cabChoice();
+    if (c == CAB_CUSTOM) {
+        if (customIrLabel_.isNotEmpty()) return customIrLabel_;
+        // Custom is selected but no IR could be loaded: the Clean 2x12 is what is
+        // actually playing (see applyCabFromState), so name that on the chip.
+        return cabFallback_ ? kCabChoices[CAB_CLEAN212] : juce::String("Custom IR");
     }
+    return kCabChoices[c];  // cabChoice() is clamped to the choice list
 }
 
 // Build the selected cab into the engine's SPARE convolver pair. This is where the
@@ -421,6 +426,7 @@ void ClipperAudioProcessor::applyCabFromState(bool immediate, bool force) {
             path.isNotEmpty() ? loadCabIrFile(juce::File(path), engineRate_)
                               : CabIrFileResult{};
         if (ir.ok) {
+            cabFallback_ = false;
             customIrLabel_ = ir.label;
             cabNote_ = ir.truncated ? juce::String("IR capped to ") +
                                           juce::String(static_cast<int>(ir.samples.size())) +
@@ -443,19 +449,16 @@ void ClipperAudioProcessor::applyCabFromState(bool immediate, bool force) {
                            : juce::String::fromUTF8(
                                  "IR not found \xe2\x80\x94 using the Clean 2\xc3\x97" "12.");
             engine_.prepareCabBuiltin(CAB_CLEAN212);
-            // Reflect the fallback in the parameter, so the UI, the host and the
-            // saved session all agree on what is actually playing. Record the
-            // EFFECTIVE signature first: the parameter write re-enters through the
-            // listener, and this is what makes that pass a no-op instead of a
-            // second prepare and a second fade.
-            lastCabSig_ = juce::String(CAB_CLEAN212) + "|";
-            if (auto* p = apvts.getParameter(pid::cabModel)) {
-                p->beginChangeGesture();
-                p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(CAB_CLEAN212)));
-                p->endChangeGesture();
-            }
+            // The PARAMETER IS LEFT ON CUSTOM. A plugin must not rewrite its own
+            // parameters while initialising: hosts (and auval's "parameters retain
+            // value across reset and initialization" test, which failed on exactly
+            // this) treat that as a broken plugin, and Logic refuses to load it.
+            // What plays is reported through cabLabel()/cabNote() instead, and the
+            // session stays one click (re-select Custom) from repair.
+            cabFallback_ = true;
         }
     } else {
+        cabFallback_ = false;
         cabNote_ = {};
         engine_.prepareCabBuiltin(choice);
     }

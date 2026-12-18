@@ -271,6 +271,8 @@ public:
     juce::String cabLabel() const;
     juce::String customIrLabel() const { return customIrLabel_; }
     juce::String cabNote() const { return cabNote_; }
+    // The display name of a cab choice, as the Cab Model parameter lists it.
+    static juce::String cabChoiceName(int choice);
     // Bumped on every cab change, so the editor can notice one it did not make
     // (host automation, a session load) the same way it watches the board.
     int cabVersion() const { return cabVersion_.load(); }
@@ -317,6 +319,7 @@ private:
     // Cab-picker presentation state (message thread only).
     juce::String customIrLabel_;  // "" until a custom IR has actually loaded
     juce::String cabNote_;        // "" unless there is something to tell the player
+    bool cabFallback_ = false;    // Custom selected, IR missing: the Clean 2x12 plays
     std::atomic<int> cabVersion_{0};
     double engineRate_ = 48000.0;  // the rate an IR must be resampled to
     // What the engine was last ASKED for ("choice|path"). A user's click reaches
