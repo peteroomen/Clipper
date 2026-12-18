@@ -161,6 +161,9 @@ public:
     // message. State afterwards is bit-identical to a freshly prepared stage.
     void reset();
 
+    // Norton current into the common-cathode node; external feedback only.
+    void setCathodeCurrent(double amps) { cathodeCurrent_ = amps; }
+
     // --- Introspection (measurement / tests) --------------------------------
     double quiescentPlateVoltage() const { return vaQuiescent_; }     // Va_q (V)
     double quiescentCathodeVoltage() const { return vkQuiescent_; }   // Vk_q (V)
@@ -207,6 +210,7 @@ private:
     // Reactive companion state (backward Euler).
     double gCc_ = 0.0;    // coupling-cap conductance Cc/T (both couplings)
     double gRgl_ = 0.0;   // grid-leak conductance 1/Rgl
+    double cathodeCurrent_ = 0.0;
     double gCk_ = 0.0;    // cathode-cap conductance Ck/T (0 if unbypassed)
     double Gk_ = 0.0;     // 1/Rk + gCk_  (cathode node total conductance)
     double gOut_ = 0.0;   // output series-RC (Cc||Rgl) conductance loading Va

@@ -130,6 +130,7 @@ TriodeStage::TriodeStage() = default;
 void TriodeStage::configure(const Config& cfg) { cfg_ = cfg; }
 
 void TriodeStage::prepare(double sampleRate, int maxBlockSize) {
+    cathodeCurrent_ = 0.0;
     sampleRate_ = sampleRate > 0.0 ? sampleRate : 44100.0;
     maxBlockSize_ = maxBlockSize > 0 ? maxBlockSize : 128;
     os_.prepare(maxBlockSize_);
@@ -185,6 +186,7 @@ void TriodeStage::cachePark() {
 }
 
 void TriodeStage::reset() {
+    cathodeCurrent_ = 0.0;
     va_ = vaPark_;
     vg_ = vgPark_;
     vk_ = vkPark_;
@@ -353,7 +355,8 @@ inline float TriodeStage::processSampleOS(float xf) {
 
         // Plate KCL includes the output coupling load gOut*(Va - vCo_).
         const double r1 = (cfg_.bPlus - Va) / cfg_.Ra - k.Ip - gOut_ * (Va - vCo_);
-        const double r2 = k.Ip + g.Ig - Gk_ * Vk + gCk_ * vCk_;
+        double r2 = k.Ip + g.Ig - Gk_ * Vk + gCk_ * vCk_;
+        if (cathodeCurrent_ != 0.0) r2 += cathodeCurrent_;
         const double r3 = gThev * (vth - Vg) - g.Ig;
 
         const double J[3][3] = {

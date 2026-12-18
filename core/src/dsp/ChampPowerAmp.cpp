@@ -50,6 +50,7 @@ void ChampPowerAmp::setOversampling(int factor) {
     const double T = 1.0 / osRate;
 
     gRes_ = kCreservoir / T;
+    gScreen_ = kCscreen / T;
     gCk_ = kCkCathode / T;
     gCc_ = kCoupCc / T;
     gRg_ = 1.0 / kRgl;
@@ -74,8 +75,10 @@ void ChampPowerAmp::setParameter(int paramId, float value) {
 // (audit finding 1 / docs §28 — reset() is the recovery seam, prepare() is not).
 void ChampPowerAmp::reset() {
     vRail_ = vRailIdle_;
+    vScreen_ = vScreenIdle_;
+    secondaryVoltage_ = 0.0;
     vk_ = vkIdle_;
-    // The grid sits at 0 V DC (1 MΩ leak to GROUND — cathode bias, no negative
+    // The grid sits at 0 V DC (220 kΩ leak to GROUND — cathode bias, no negative
     // supply), so the coupling cap holds the driving stage's own plate DC, which the
     // preamp removes before handing us its AC. Our input is therefore already AC and
     // the cap rests at 0.
@@ -91,30 +94,24 @@ void ChampPowerAmp::reset() {
 // cathode current sets both the bias AND the supply droop), so this is a damped
 // two-level iteration rather than a closed form. Runs ONCE per prepare/OS change.
 void ChampPowerAmp::solveOperatingPoint() {
-    double Vk = 19.0;
-    double rail = kVsupply;
-    for (int outer = 0; outer < 4000; ++outer) {
-        // Inner: the rail at the present bias.
-        for (int i = 0; i < 200; ++i) {
-            const double vpk = std::max(1.0, rail - Vk);
-            const double ip = el34PlateCurrent(vpk, -Vk, vpk, tube6V6_);
-            const double ig = el34ScreenCurrent(-Vk, vpk, tube6V6_);
-            const double next = kVsupply - (ip + ig) * kRsupply;
-            if (std::fabs(next - rail) < 1e-10) { rail = next; break; }
-            rail += 0.5 * (next - rail);
-        }
+    double Vk = 19.0, rail = kVsupply, screen = kVsupply - 40.0;
+    for (int it = 0; it < 10000; ++it) {
         const double vpk = std::max(1.0, rail - Vk);
-        const double ip = el34PlateCurrent(vpk, -Vk, vpk, tube6V6_);
-        const double ig = el34ScreenCurrent(-Vk, vpk, tube6V6_);
+        const double vg2k = std::max(1.0, screen - Vk);
+        const double ip = el34PlateCurrent(vpk, -Vk, vg2k, tube6V6_);
+        const double ig = el34ScreenCurrent(-Vk, vg2k, tube6V6_);
+        const double nextRail = kVsupply - (ip + ig + preampCurrent_) * kRsupply;
+        const double nextScreen = nextRail - (ig + preampCurrent_) * kRscreen;
         const double nextVk = (ip + ig) * kRkCathode;
-        if (std::fabs(nextVk - Vk) < 1e-12) { Vk = nextVk; break; }
-        Vk += 0.2 * (nextVk - Vk);
+        const double error = std::max({std::abs(nextRail-rail), std::abs(nextScreen-screen), std::abs(nextVk-Vk)});
+        rail += 0.1 * (nextRail - rail);
+        screen += 0.1 * (nextScreen - screen);
+        Vk += 0.1 * (nextVk - Vk);
+        if (error < 1e-10) break;
     }
-    const double vpk = std::max(1.0, rail - Vk);
-    vRailIdle_ = rail;
-    vkIdle_ = Vk;
-    iqTube_ = el34PlateCurrent(vpk, -Vk, vpk, tube6V6_);
-    ig2qTube_ = el34ScreenCurrent(-Vk, vpk, tube6V6_);
+    vRailIdle_ = rail; vScreenIdle_ = screen; vkIdle_ = Vk;
+    iqTube_ = el34PlateCurrent(rail - Vk, -Vk, screen - Vk, tube6V6_);
+    ig2qTube_ = el34ScreenCurrent(-Vk, screen - Vk, tube6V6_);
 }
 
 // SINGLE-ENDED plate load line: Vp = rail − (Ip − Iq)·kRload, the AC load line
@@ -184,8 +181,8 @@ inline float ChampPowerAmp::processSampleOS(float xf) {
 
     // 2. THE ONE 6V6, at the sagged rail. Grid-cathode bias rides the DYNAMIC cathode
     //    (previous sample's vk_ — ms time constants against a µs step, the same
-    //    decoupling the JCM/Twin/AC30 sections use). Screen shares the plate node in
-    //    the 5F1 (no screen dropping resistor), so vg2 is the rail.
+    //    decoupling the JCM/Twin/AC30 sections use). Screen is supplied by B2
+    //    through the 10 k dropping resistor and 8 uF capacitor.
     //    EVERYTHING HERE IS CATHODE-REFERRED, because the Koren law's Vp and Vg2 are
     //    plate- and screen-to-CATHODE. With a cathode-biased tube whose cathode sits
     //    at ~19 V and MOVES under drive, that distinction is worth 19 V and is not
@@ -193,9 +190,9 @@ inline float ChampPowerAmp::processSampleOS(float xf) {
     //    puts the idle solve and the run loop on different load lines (measured: a
     //    0.23 startup transient into a silent render, which is how this was caught).
     const double vg1k = vg - vk_;
-    const double railK = vRail_ - vk_;      // plate/screen node, cathode-referred
+    const double railK = vRail_ - vk_;      // plate node, cathode-referred
     double vp = 0.0, base = 0.0;
-    const double ip = solveTubePlate(vg1k, railK, railK, vp, base);
+    const double ip = solveTubePlate(vg1k, vScreen_ - vk_, railK, vp, base);
     vpWarm_ = vp;
     const double ig2 = base * (tube6V6_.kg1 / tube6V6_.kg2);
 
@@ -205,7 +202,7 @@ inline float ChampPowerAmp::processSampleOS(float xf) {
     double vSec = ((ip - iqTube_) * kRload) / otTurnsRatio();
     {
         // Anti-denormal (Denormal.h, ADR 006). Measured scope, not assumed — see
-        // maxAbsRestingState() below: with no NFB loop and no opposite leg, this
+        // maxAbsRestingState() below: in the isolated power section, this
         // amp's secondary settles at EXACTLY zero on silence, so these two TPT states
         // ring down into the double subnormal range and stick, the AC30's case.
         const double vLp = otLpS_ + otLpA_ * (vSec - otLpS_);
@@ -222,12 +219,17 @@ inline float ChampPowerAmp::processSampleOS(float xf) {
     //        against the AC30's 134.6 — a 5Y3 in a very small amp — so this is the
     //        saggiest supply in the lineup and that is the Champ's bloom.
     const double iCath = ip + ig2;
-    vRail_ = (gRes_ * vRail_ + kVsupply / kRsupply - iCath) / (gRes_ + 1.0 / kRsupply);
+    // The screen and preamp draw through the 10 k resistor, not directly from B1.
+    const double screenFeed = (vRail_ - vScreen_) / kRscreen;
+    vRail_ = (gRes_ * vRail_ + kVsupply / kRsupply - ip - screenFeed) / (gRes_ + 1.0 / kRsupply);
+    vScreen_ = (gScreen_ * vScreen_ + vRail_ / kRscreen - ig2 - preampCurrent_)
+        / (gScreen_ + 1.0 / kRscreen);
     //    (b) The cathode: Ck·dV/dt = Ik − V/Rk. Class-A bias shift — the cathode
     //        cap charges under sustained drive, cooling the tube toward cutoff. NOT
     //        denormal-guarded: it rests at a real operating point (see below).
     vk_ = (gCk_ * vk_ + iCath) / (gCk_ + 1.0 / kRkCathode);
 
+    secondaryVoltage_ = flushDenormal(vSec);
     const double outV = vSec / kFullScaleSecV;
     const double a = std::fabs(outV);
     if (a > lastOutPeak_) lastOutPeak_ = a;

@@ -5,6 +5,7 @@
 #include "clipper/dsp/ReverbModel.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace clipper::dsp {
 
@@ -20,12 +21,19 @@ void ChampAmp::rebuild() {
     const double osRate = sampleRate_ * static_cast<double>(f);
     const int osBlock = maxBlockSize_ * f;
     power_.setOversampling(1);
-    power_.prepare(osRate, osBlock);
-    // The preamp's rails hang off the rail the POWER section actually solved, so
-    // the two halves cannot disagree about B1.
-    preamp_.setMainRail(power_.railIdle());
     preamp_.setOversampling(1);
-    preamp_.prepare(osRate, osBlock);
+    // Solve the DC loading of BOTH triodes through B2's 10 k and B3's 22 k.
+    // Fixed-point iteration only during prepare, never in the render callback.
+    double load = 0.002;
+    for (int it = 0; it < 12; ++it) {
+        power_.setPreampCurrent(load);
+        power_.prepare(osRate, osBlock);
+        preamp_.setScreenRail(power_.screenIdle());
+        preamp_.prepare(osRate, osBlock);
+        const double next = preamp_.idleCurrent();
+        if (std::abs(next - load) < 1e-9) break;
+        load = next;
+    }
     buf_.assign(static_cast<size_t>(osBlock), 0.0f);
 }
 
@@ -65,13 +73,13 @@ void ChampAmp::process(const float* in, float* out, int numFrames) {
         const int m = n * f;
         os_.upsample(in + off, n);
         float* w = os_.buffer();
-        preamp_.process(w, buf_.data(), m);
-        if (kInterstageScale != 1.0) {
-            for (int i = 0; i < m; ++i)
-                buf_[static_cast<size_t>(i)] =
-                    static_cast<float>(buf_[static_cast<size_t>(i)] * kInterstageScale);
+        for (int i = 0; i < m; ++i) {
+            // Choose the OT winding polarity that opposes V1B's grid drive.
+            // Previous oversampled secondary voltage: a causal one-sample loop.
+            preamp_.setFeedbackVoltage(power_.feedbackEnabled() ? -power_.secondaryVoltage() : 0.0);
+            preamp_.process(w + i, buf_.data() + i, 1);
+            power_.process(buf_.data() + i, w + i, 1);
         }
-        power_.process(buf_.data(), w, m);
         os_.downsample(out + off, n);
         off += n;
     }
