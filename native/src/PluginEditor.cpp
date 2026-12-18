@@ -414,6 +414,7 @@ void ClipperAudioProcessorEditor::showBridgeMenu() {
         menu.addItem(1, "Browser test panel");
         menu.addItem(2, "Riff  (riff-green.vercel.app)");
         menu.addItem(3, "Verse  (verse-sigma-blush.vercel.app)");
+        menu.addItem(7, "Verse local  (localhost:3000)");
     } else {
         menu.addSectionHeader(ToneBridge::origin(bridge_->client));
         menu.addItem(4, "Copy session key");
@@ -431,8 +432,9 @@ void ClipperAudioProcessorEditor::showBridgeMenu() {
                 self->bridgeChip_.setTint(skin::inkDim);
                 return;
             }
-            if (choice <= 3 && !session) {
-                auto client = choice == 1 ? Client::panel : choice == 2 ? Client::riff : Client::verse;
+            if ((choice <= 3 || choice == 7) && !session) {
+                auto client = choice == 1 ? Client::panel : choice == 2 ? Client::riff :
+                              choice == 7 ? Client::verseLocal : Client::verse;
                 session = ToneBridge::start(client, ToneControls(self->proc_));
                 if (!session) {
                     juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,

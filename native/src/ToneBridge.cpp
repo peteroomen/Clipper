@@ -85,6 +85,7 @@ void reply(juce::StreamingSocket& socket, int status, const juce::String& body,
 
 const char* ToneBridge::origin(Client c) {
     if (c == Client::riff) return "https://riff-green.vercel.app";
+    if (c == Client::verseLocal) return "http://localhost:3000";
     if (c == Client::verse) return "https://verse-sigma-blush.vercel.app";
     return "http://127.0.0.1:48763";
 }

@@ -47,7 +47,7 @@ juce::String ToneControls::state() const {
     object->setProperty("canUndo", previous.has_value());
     object->setProperty("amp", proc.ampModelChoices()[static_cast<int>(
         proc.apvts.getRawParameterValue(pid::ampModel)->load())]);
-    object->setProperty("presets", juce::Array<juce::var>{"paranoid", "downtown"});
+    object->setProperty("presets", juce::Array<juce::var>{"paranoid", "downtown", "rhythm", "fills", "texture"});
     return juce::JSON::toString(result, true);
 }
 
@@ -77,6 +77,23 @@ juce::String ToneControls::operator()(const juce::String& command) {
         patch.values = {{ampOn, 1}, {ampModel, AMP_TWIN}, {cab, 1},
                         {volume, .35f}, {bright, 1}, {bass, .36f}, {middle, .52f},
                         {treble, .65f}, {reverb, .14f}, {chorusMode, 0}};
+    } else if (command == "preset/rhythm") {
+        patch.board = std::vector<int>{PEDAL_COMP};
+        patch.cabinet = CAB_CLEAN212;
+        patch.values = {{ampOn, 1}, {ampModel, AMP_TWIN}, {cab, 1},
+                        {compOn, 1}, {compSustain, .32f}, {compLevel, .5f},
+                        {volume, .40f}, {bright, 1}, {bass, .45f}, {middle, .50f},
+                        {treble, .55f}, {reverb, .09f}, {chorusMode, 0}};
+    } else if (command == "preset/fills") {
+        patch.board = std::vector<int>{};
+        patch.cabinet = CAB_CLEAN212;
+        patch.values = {{ampOn, 1}, {ampModel, AMP_AC30}, {cab, 1},
+                        {volume, .58f}, {bass, .45f}, {treble, .55f},
+                        {jcmPresence, .40f}, {reverb, .13f}, {chorusMode, 0}};
+    } else if (command == "preset/texture") {
+        patch.board = std::vector<int>{};
+        patch.cabinet = CAB_TWEED8;
+        patch.values = {{ampOn, 1}, {ampModel, AMP_CHAMP}, {cab, 1}, {champVolume, .19f}};
     } else if (command.startsWith("set/")) {
         auto path = command.substring(4);
         auto id = path.upToFirstOccurrenceOf("/", false, false);
