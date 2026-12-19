@@ -791,6 +791,58 @@ it), streaming assistant edits into host automation lanes, and any growth of the
 tool surface — M6's standing rule holds, the assistant gets smarter through
 prompting and rig-state context, not more tools.
 
+### M15 — The plug-in as a good Logic citizen *(phased — planned 2026-12-19)*
+
+**The gap:** the native plug-in's DSP and editor are mature, but how it behaves
+*inside a host* has never had a slice of its own. The owner records in Logic
+(AU; Logic does not host VST3), and reported on 2026-12-19 that undo/redo does
+not work there. Reading the code turned up a short list of host-integration gaps.
+Each is small and independent, so each is its own slice, in this order:
+
+1. **M15.1 — Undo / redo inside the plug-in** *(S–M, in flight on
+   `fix/plugin-undo`)*. Logic's plug-in undo records only parameter changes. The
+   board and the custom IR path are deliberately not parameters, so removing,
+   swapping or moving a pedal and loading an IR could never be undone. The plug-in
+   now keeps its own snapshot history. It records user gestures and board/cab
+   edits, ignores automation, and adds Undo/Redo buttons plus Command-Z.
+   `docs/work/2026-12-19-plugin-undo.md`.
+2. **M15.2 — A host bypass parameter** *(S)*. `getBypassParameter()` is not
+   provided, so Logic's bypass button skips the plug-in outright: no declick,
+   and the reported latency drops to zero and back when bypass is toggled. With a
+   bypass parameter the engine fades through its existing ~6 ms declick and
+   latency stays constant. Bar: a mid-note bypass toggle stays inside the declick
+   envelope (the `chain_edit_test` shape), and `getLatencySamples()` does not move.
+3. **M15.3 — Parameter groups, units and value text** *(S–M)*. About 100
+   parameters sit in one flat list as bare 0–1 values. Group them per pedal and
+   amp section (`AudioProcessorParameterGroup`) and give knobs readable value
+   text (dB, ms, Hz, switch positions) where a law exists. This makes Logic's
+   automation menu, Controls view and Smart Controls usable. **IDs must not
+   change**: saved sessions and automation key off them.
+4. **M15.4 — Keep the custom IR with the project** *(M)*. Only the absolute path
+   is saved, so moving, archiving or sharing a Logic project loses the cab (it
+   falls back to the Clean 2×12 with a note). Embed the decoded IR, capped and
+   compressed, in the state tree alongside the path, and prefer the embedded copy
+   when the file is missing. Bar: a session saved with an IR reloads on a machine
+   without the file and plays the same cab (render-identical).
+5. **M15.5 — Factory presets in Logic's Settings menu** *(S, after M15.3)*.
+   `getNumPrograms()` returns 1. Expose a handful of curated rigs as programs.
+   The tone bridge's five presets (`ToneControls.cpp`) are the starting set, so
+   they live in one place. This overlaps the parked **Presets & sharing** item;
+   do it there if that slice comes first.
+6. **M15.6 — Oversampling vs. latency in a session** *(S)*. Changing
+   Oversampling changes the reported latency, and Logic may not re-align plug-in
+   delay compensation until playback stops. Options: make Oversampling a
+   non-automatable setting, or tell the player in the editor when it changes
+   latency mid-transport. Measure what Logic does first.
+7. **M15.7 — MIDI footswitch control** *(M, optional)*. A MIDI-controlled-effect
+   AU variant (`aumf`) so a MIDI footswitch or program change can toggle pedals
+   and switch rigs live. Needs its own decision: a second AU type is a second
+   thing to validate with `auval`.
+
+**Verification note for the whole milestone:** CI runs on Linux and cannot load
+the AU in Logic. Each slice must name its manual Logic test steps, and the owner
+runs them on the Mac before merge.
+
 ### Parked (unordered)
 
 - **BD-2 Blues Driver** (third dirt flavor), **DD-3 delay** (new DSP family:
