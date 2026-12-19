@@ -85,6 +85,9 @@ public:
 
     void paint(juce::Graphics&) override;
     void resized() override;
+    // Command-Z / Shift-Command-Z (Ctrl on Windows/Linux) step the plug-in's own
+    // history. Every other key returns false so it still reaches the host.
+    bool keyPressed(const juce::KeyPress&) override;
 
     // Re-sync every widget (the board cards, amp face + labels/visibility, dim
     // states, toggle positions, combo selections) from the current APVTS state.
@@ -141,6 +144,15 @@ private:
     juce::ComboBox ampVoiceBox_, oversampleBox_;
     std::unique_ptr<ComboAttach> ampVoiceAttach_, oversampleAttach_;
     ChipButton themeChip_;
+    // UNDO / REDO: the processor's history (RigHistory.h). The buttons sit in the
+    // bottom row because the top bar has no free width at the minimum size.
+    ChipButton undoChip_{"UNDO"}, redoChip_{"REDO"};
+    int historyVersion_ = -1;
+    void refreshHistoryButtons();
+    void stepHistory(bool forward);
+    // A grip drag is one undo step however many slots the card travels.
+    bool dragEdit_ = false;
+    void endDragEdit();
     ChipButton bridgeChip_{"BRIDGE OFF"};
     std::unique_ptr<ToneBridge> bridge_;
     void showBridgeMenu();

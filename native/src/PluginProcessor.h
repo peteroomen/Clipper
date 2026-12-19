@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "ClipperEngine.h"
+#include "RigHistory.h"
 
 namespace clipper::native {
 
@@ -172,6 +173,7 @@ inline constexpr const char* oversampling = "oversampling";
 
 class ClipperAudioProcessor : public juce::AudioProcessor,
                               private juce::AudioProcessorValueTreeState::Listener,
+                              private juce::AudioProcessorParameter::Listener,
                               private juce::AsyncUpdater {
 public:
     void watchInput(bool enabled) noexcept {
@@ -281,7 +283,50 @@ public:
     // reclaims it), it just happens sooner.
     void retireCab() { engine_.retireCab(); }
 
+    // ---- UNDO / REDO (MESSAGE THREAD ONLY) -----------------------------------
+    // The plug-in's own history (RigHistory.h says why a host's undo cannot cover
+    // this rig). One USER edit is one step:
+    //   - a parameter gesture, begin to end (a knob drag, a switch click, a combo
+    //     pick). Host automation sends no gestures, so playback never adds steps.
+    //   - anything inside a ScopedUserEdit: the editor wraps each board edit, so
+    //     "add a pedal" (board change + engage gesture) is ONE step. setCabChoice,
+    //     loadCustomIrFile and the tone bridge's apply wrap themselves.
+    // Edits nest; the step is recorded when the outermost one ends. A session load
+    // (setStateInformation) clears the history.
+    void beginUserEdit();
+    void endUserEdit();
+    struct ScopedUserEdit {
+        explicit ScopedUserEdit(ClipperAudioProcessor& p) : proc(p) { proc.beginUserEdit(); }
+        ~ScopedUserEdit() { proc.endUserEdit(); }
+        ClipperAudioProcessor& proc;
+        JUCE_DECLARE_NON_COPYABLE(ScopedUserEdit)
+    };
+    bool canUndo() const { return history_.canUndo(); }
+    bool canRedo() const { return history_.canRedo(); }
+    bool undo();  // false if there was nothing to undo
+    bool redo();
+    // Bumped whenever the history changes, so the editor can refresh its buttons.
+    int historyVersion() const { return historyVersion_.load(); }
+    // The whole rig as one value (every parameter, the board, the IR path).
+    RigSnapshot rigSnapshot() const;
+
 private:
+    // AudioProcessorParameter::Listener. Value changes can arrive on the AUDIO
+    // thread and are ignored; gestures are the edit boundaries.
+    void parameterValueChanged(int, float) override {}
+    void parameterGestureChanged(int index, bool starting) override;
+    // Apply one history step: every parameter the step changed goes to its
+    // `to` value as a complete gesture (so the host sees and records it too), then
+    // the board and the cab if the step changed them. Nothing the step did not
+    // touch is written. Never records a step of its own.
+    void applyStep(const RigHistory::Step& step);
+    RigHistory history_;
+    int editDepth_ = 0;
+    bool editDiscarded_ = false;  // a session load landed mid-edit
+    bool restoring_ = false;
+    RigSnapshot editBefore_;
+    std::atomic<int> historyVersion_{0};
+
     std::atomic<bool> meterActive_{false};
     std::atomic<float> inputPeak_{0};
     // Rebuild the selected cab into the engine's spare pair. `immediate` performs

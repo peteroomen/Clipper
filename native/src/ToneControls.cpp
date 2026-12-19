@@ -9,6 +9,8 @@ constexpr const char* observed[] = {ampModel, ampOn, cab, bright, volume, jcmMas
 }
 
 ToneControls::Patch ToneControls::apply(const Patch& patch) {
+    // A preset or a bridge edit is ONE step in the plug-in's own history too.
+    ClipperAudioProcessor::ScopedUserEdit edit(proc);
     Patch before;
     for (const auto& [id, value] : patch.values) {
         auto* p = proc.apvts.getParameter(id);

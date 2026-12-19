@@ -41,6 +41,8 @@ This file is read by Claude Code at the start of every session. It captures conv
 
 ## Current State
 
+- **Native undo / redo** (docs §79, `docs/work/2026-12-19-plugin-undo.md`). The plug-in keeps its own 64-step history covering knob gestures, board edits and the cab/IR, because Logic's undo cannot see non-parameter state. Automation records nothing; a session load clears it. Verified by `clipper_undo`; **not yet checked in Logic**.
+
 - **Standalone tone bridge** (ADR 028). Off by default. See `docs/TONE-BRIDGE.md` for pairing, commands and the local test panel. The Riff and Verse web clients are separate future work.
 
 - **2026-09-06 audit PR 3/4:** corrected Champ feedback, screen/preamp supply routing and component values; Decade top slider is a high shelf. Earlier no-feedback claims are superseded by docs §78 and `docs/work/2026-09-06-audit-model-accuracy.md`. Circuit corrections change tone; hardware comparison remains outstanding.
@@ -681,7 +683,7 @@ Do not reach for `clipper_player_expectations_tests --update-goldens` directly �
 - **Design tokens** live in `web/src/styles/tokens.css`. Never hardcode a colour — it must work in both themes or come from a token. Note that `.pedal` pins its chassis to the dark tokens on every theme; anything painted on that chassis must pin its accent to match (audit UI finding).
 - **Knobs** are the most numerous control in the app: vertical drag, pointer capture, double-click to default, keyboard operable with a visible focus ring, and `role="slider"` with live `aria-valuenow`/`aria-valuetext`.
 - **Never update React state at pointer-move rate** from the audio thread or a drag. Meters and needles are driven imperatively from a ref + rAF (`Tuner.tsx` is the pattern); persistence is debounced, not written per move.
-- **Destructive actions** (remove pedal, swap pedal) need an undo path. There is none today — don't add more destructive surface without one.
+- **Destructive actions** (remove pedal, swap pedal) need an undo path. The native plug-in has one (docs §79: wrap a new board or state edit in `ScopedUserEdit`); the web app still has none — don't add more destructive surface there without one.
 - The native editor (`ClipperLookAndFeel`) is the light-bench sibling of the web UI. Widgets should derive from `juce::Button`/`juce::Slider` so keyboard operability and accessibility come for free.
 
 ### Assistant

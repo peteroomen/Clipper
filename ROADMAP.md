@@ -728,8 +728,9 @@ keeps these slices small:
 **Not wanted (decided 2026-07-31):** the Bluesbreaker *pedal* — it overlaps the
 Gold/Myth transparent-OD territory already shipped. The *combo* is M10.8.
 
-**Standing risk this expansion sharpens:** there is still **no undo path** for
-removing a pedal, and no preset system. At six pedals that is an annoyance; at
+**Standing risk this expansion sharpens:** the web app still has **no undo path** for
+removing a pedal, and there is no preset system. *(The native plug-in got its own
+undo/redo on 2026-12-19, docs §79; the web half is still open.)* At six pedals that is an annoyance; at
 fifteen it is a liability. (An earlier revision of this line claimed
 `feat/undo-ring` already existed as a branch — it does not, on origin or
 locally. The work is unstarted.) Land it before the board gets much longer.

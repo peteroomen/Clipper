@@ -300,6 +300,8 @@ ClipperAudioProcessor::ClipperAudioProcessor()
     // a dead parameter. parameterChanged() can fire on the AUDIO thread, hence the
     // AsyncUpdater hop — see the header.
     apvts.addParameterListener(pid::cabModel, this);
+    // Every parameter's gestures mark undo boundaries (see beginUserEdit).
+    for (auto* p : getParameters()) p->addListener(this);
     // The default cab is the Clean 2x12, which is exactly what ClipperEngine::
     // prepare() builds anyway, so this only matters for a state load. It is
     // `immediate` because no audio thread exists yet.
@@ -307,6 +309,7 @@ ClipperAudioProcessor::ClipperAudioProcessor()
 }
 
 ClipperAudioProcessor::~ClipperAudioProcessor() {
+    for (auto* p : getParameters()) p->removeListener(this);
     apvts.removeParameterListener(pid::cabModel, this);
     cancelPendingUpdate();
 }
@@ -351,6 +354,7 @@ int ClipperAudioProcessor::cabChoice() const {
 void ClipperAudioProcessor::setCabChoice(int choice) {
     auto* p = apvts.getParameter(pid::cabModel);
     if (p == nullptr) return;
+    ScopedUserEdit edit(*this);
     const int c = juce::jlimit(0, CAB_CHOICE_COUNT - 1, choice);
     p->beginChangeGesture();
     p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(c)));
@@ -381,6 +385,7 @@ bool ClipperAudioProcessor::loadCustomIrFile(const juce::File& file) {
         cabVersion_.fetch_add(1);
         return false;
     }
+    ScopedUserEdit edit(*this);  // the path and the Custom pick are one step
     setCustomIrPath(file.getFullPathName());
     customIrLabel_ = ir.label;
     setCabChoice(CAB_CUSTOM);  // applies it (and re-reads the path we just stored)
@@ -670,6 +675,11 @@ void ClipperAudioProcessor::getStateInformation(juce::MemoryBlock& destData) {
 void ClipperAudioProcessor::setStateInformation(const void* data, int sizeInBytes) {
     if (auto xml = getXmlFromBinary(data, sizeInBytes)) {
         if (xml->hasTagName(apvts.state.getType())) {
+            // A loaded session is a new starting point: the old steps describe a
+            // different rig, so undoing into them would be a surprise.
+            history_.clear();
+            if (editDepth_ > 0) editDiscarded_ = true;
+            historyVersion_.fetch_add(1);
             apvts.replaceState(juce::ValueTree::fromXml(*xml));
             // replaceState swapped in the saved tree wholesale — republish the board
             // to the audio thread (and migrate a pre-parity session, which has no
@@ -684,6 +694,93 @@ void ClipperAudioProcessor::setStateInformation(const void* data, int sizeInByte
             applyCabFromState(/*immediate=*/false);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// UNDO / REDO (message thread)
+// ---------------------------------------------------------------------------
+RigSnapshot ClipperAudioProcessor::rigSnapshot() const {
+    RigSnapshot s;
+    const auto& params = getParameters();
+    s.values.reserve(static_cast<size_t>(params.size()));
+    for (auto* p : params) s.values.push_back(p->getValue());
+    s.chain = chainToString(chainOrder());
+    s.cabPath = customIrPath();
+    return s;
+}
+
+void ClipperAudioProcessor::beginUserEdit() {
+    if (restoring_) return;
+    if (editDepth_++ == 0) {
+        editBefore_ = rigSnapshot();
+        editDiscarded_ = false;
+    }
+}
+
+void ClipperAudioProcessor::endUserEdit() {
+    if (restoring_ || editDepth_ == 0) return;
+    if (--editDepth_ > 0) return;
+    if (editDiscarded_) {
+        editDiscarded_ = false;
+        return;
+    }
+    const std::size_t before = history_.undoDepth();
+    const bool hadRedo = history_.canRedo();
+    history_.record(std::move(editBefore_), rigSnapshot());
+    if (history_.undoDepth() != before || history_.canRedo() != hadRedo)
+        historyVersion_.fetch_add(1);
+}
+
+void ClipperAudioProcessor::parameterGestureChanged(int, bool starting) {
+    // Only the editor (and the tone bridge) start gestures, both on the message
+    // thread. Anything else is not a player's edit.
+    if (!juce::MessageManager::existsAndIsCurrentThread()) return;
+    if (starting) beginUserEdit();
+    else endUserEdit();
+}
+
+bool ClipperAudioProcessor::undo() {
+    if (editDepth_ > 0) return false;  // never in the middle of a drag
+    auto step = history_.undo();
+    if (!step) return false;
+    applyStep(*step);
+    historyVersion_.fetch_add(1);
+    return true;
+}
+
+bool ClipperAudioProcessor::redo() {
+    if (editDepth_ > 0) return false;
+    auto step = history_.redo();
+    if (!step) return false;
+    applyStep(*step);
+    historyVersion_.fetch_add(1);
+    return true;
+}
+
+void ClipperAudioProcessor::applyStep(const RigHistory::Step& step) {
+    const juce::ScopedValueSetter<bool> guard(restoring_, true);
+    const RigSnapshot& from = step.from;
+    const RigSnapshot& to = step.to;
+    const auto& params = getParameters();
+    const int n = juce::jmin(params.size(),
+                             static_cast<int>(juce::jmin(from.values.size(), to.values.size())));
+    for (int i = 0; i < n; ++i) {
+        const float v = to.values[static_cast<size_t>(i)];
+        if (from.values[static_cast<size_t>(i)] == v) continue;  // not this step's
+        auto* p = params[i];
+        if (p->getValue() == v) continue;
+        p->beginChangeGesture();
+        p->setValueNotifyingHost(v);
+        p->endChangeGesture();
+    }
+    if (from.chain != to.chain) setChainOrder(parseChain(to.chain));
+    if (from.cabPath != to.cabPath) {
+        setCustomIrPath(to.cabPath);
+        lastCabSig_ = {};  // the path moved under the same choice: rebuild
+    }
+    // The cab choice (a parameter) and the path are both restored now; rebuild
+    // once. The listener's async pass that follows is a no-op (lastCabSig_).
+    applyCabFromState(/*immediate=*/false);
 }
 
 juce::AudioProcessorEditor* ClipperAudioProcessor::createEditor() {
