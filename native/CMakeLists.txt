@@ -88,6 +88,7 @@ target_sources(Clipper PRIVATE
     src/PedalCard.cpp
     src/ToneBridge.cpp
     src/ToneControls.cpp
+    src/RigHistory.cpp
     src/PluginEditor.cpp)
 
 target_compile_definitions(Clipper PUBLIC
@@ -163,6 +164,18 @@ target_link_libraries(clipper_amp_voice_test PRIVATE
     juce::juce_recommended_config_flags)
 target_include_directories(clipper_amp_voice_test PRIVATE src)
 
+# UNDO / REDO (RigHistory.h). Drives the real ClipperAudioProcessor through the same
+# gestures and ScopedUserEdits the editor uses: knob drags, board edits, an IR load,
+# automation (which must record nothing), session loads and the 64-step cap.
+juce_add_console_app(clipper_undo_test PRODUCT_NAME clipper_undo_test)
+target_sources(clipper_undo_test PRIVATE tests/undo_test.cpp)
+target_link_libraries(clipper_undo_test PRIVATE
+    Clipper
+    clipper_dsp
+    juce::juce_audio_utils
+    juce::juce_recommended_config_flags)
+target_include_directories(clipper_undo_test PRIVATE src)
+
 enable_testing()
 add_test(NAME clipper_identical_core COMMAND clipper_identical_test)
 add_test(NAME clipper_chain_edit COMMAND clipper_chain_edit_test)
@@ -173,6 +186,7 @@ add_test(NAME clipper_chain_edit COMMAND clipper_chain_edit_test)
 # exits 8 — adding it to the filter alone is what turned this job red on PR #35.
 add_test(NAME clipper_cab_state COMMAND clipper_cab_state_test)
 add_test(NAME clipper_amp_voice COMMAND clipper_amp_voice_test)
+add_test(NAME clipper_undo COMMAND clipper_undo_test)
 
 # --- Dev-only editor SNAPSHOT tool (NOT shipped) -----------------------------
 # A headless console app that opens the real editor and writes a

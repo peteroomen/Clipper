@@ -156,6 +156,22 @@ ClipperAudioProcessorEditor::ClipperAudioProcessorEditor(ClipperAudioProcessor& 
         control->setMouseCursor(juce::MouseCursor::PointingHandCursor);
     trayAdd_.onClick = [this] { showTrayMenu(); };
 
+    for (auto* chip : {&undoChip_, &redoChip_}) {
+        chip->setTint(skin::ink);
+        addAndMakeVisible(*chip);
+    }
+    undoChip_.setTooltip(juce::String("Undo the last change (") +
+                         juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0).getTextDescriptionWithIcons() + ")");
+    redoChip_.setTooltip(juce::String("Redo (") +
+                         juce::KeyPress('z', juce::ModifierKeys::commandModifier |
+                                                 juce::ModifierKeys::shiftModifier, 0)
+                             .getTextDescriptionWithIcons() + ")");
+    undoChip_.onClick = [this] { stepHistory(false); };
+    redoChip_.onClick = [this] { stepHistory(true); };
+    // Wanting focus lets a click on the bench take it, so Command-Z lands here
+    // rather than in a component that has no use for it.
+    setWantsKeyboardFocus(true);
+
     autoScroll_.onTick = [this] {
         if (draggingCard_ < 0) {
             autoScroll_.stopTimer();
@@ -320,6 +336,7 @@ ClipperAudioProcessorEditor::ClipperAudioProcessorEditor(ClipperAudioProcessor& 
 
     rebuildBoard();
     refreshFromState();  // pull face + toggle + dim states from the APVTS
+    refreshHistoryButtons();
     proc_.takeInputPeak();
     proc_.watchInput(true);
     timerCallback();
@@ -327,6 +344,7 @@ ClipperAudioProcessorEditor::ClipperAudioProcessorEditor(ClipperAudioProcessor& 
 }
 
 ClipperAudioProcessorEditor::~ClipperAudioProcessorEditor() {
+    endDragEdit();  // closed mid-drag: still record what moved
     bridge_.reset();
     proc_.watchInput(false);
     stopTimer();
@@ -420,6 +438,7 @@ void ClipperAudioProcessorEditor::timerCallback() {
         resized();
         repaint();
     }
+    if (historyVersion_ != proc_.historyVersion()) refreshHistoryButtons();
     // Hand the engine's retired convolver pair back on the MESSAGE thread. Nothing
     // depends on this being prompt (the next prepare reclaims it anyway) — it just
     // means the memory of a cab you switched away from goes back at human speed
@@ -554,6 +573,7 @@ void ClipperAudioProcessorEditor::rebuildBoard() {
         card->onSwap = [this, card](int t) { swapPedalAt(cards_.indexOf(card), t); };
         card->onDragTo = [this, card](int x) { dragCardTo(cards_.indexOf(card), x); };
         card->onDragEnd = [this] {
+            endDragEdit();
             draggingCard_ = -1;
             autoScroll_.stopTimer();
             repaint();
@@ -674,6 +694,8 @@ void ClipperAudioProcessorEditor::showTrayMenu() {
 }
 
 void ClipperAudioProcessorEditor::addPedal(int type) {
+    // The board change and the engage gesture below are ONE undo step.
+    ClipperAudioProcessor::ScopedUserEdit edit(proc_);
     std::vector<int> chain = proc_.chainOrder();
     for (int have : chain)
         if (have == type) return;  // already on the board
@@ -690,6 +712,7 @@ void ClipperAudioProcessorEditor::addPedal(int type) {
 }
 
 void ClipperAudioProcessorEditor::removePedalAt(int index) {
+    ClipperAudioProcessor::ScopedUserEdit edit(proc_);
     std::vector<int> chain = proc_.chainOrder();
     if (index < 0 || index >= (int)chain.size()) return;
     chain.erase(chain.begin() + index);
@@ -698,6 +721,7 @@ void ClipperAudioProcessorEditor::removePedalAt(int index) {
 }
 
 void ClipperAudioProcessorEditor::swapPedalAt(int index, int newType) {
+    ClipperAudioProcessor::ScopedUserEdit edit(proc_);
     std::vector<int> chain = proc_.chainOrder();
     if (index < 0 || index >= (int)chain.size()) return;
     for (int have : chain)
@@ -713,6 +737,7 @@ void ClipperAudioProcessorEditor::swapPedalAt(int index, int newType) {
 }
 
 void ClipperAudioProcessorEditor::movePedal(int from, int to) {
+    ClipperAudioProcessor::ScopedUserEdit edit(proc_);  // nests inside a drag's edit
     std::vector<int> chain = proc_.chainOrder();
     const int n = (int)chain.size();
     if (from < 0 || from >= n || to < 0 || to >= n || from == to) return;
@@ -737,6 +762,10 @@ void ClipperAudioProcessorEditor::movePedal(int from, int to) {
 // dragged somewhere that is currently off screen.
 void ClipperAudioProcessorEditor::dragCardTo(int cardIndex, int contentX) {
     if (cardIndex < 0 || cardIndex >= cards_.size()) return;
+    if (!dragEdit_) {
+        proc_.beginUserEdit();
+        dragEdit_ = true;
+    }
     draggingCard_ = cardIndex;
     dragViewX_ = contentX - boardView_.getViewPositionX();
     reorderUnderPointer(contentX);
@@ -759,6 +788,41 @@ void ClipperAudioProcessorEditor::reorderUnderPointer(int contentX) {
         draggingCard_ = target;  // the card travels with the pointer
         movePedal(from, target);
     }
+}
+
+void ClipperAudioProcessorEditor::endDragEdit() {
+    if (!dragEdit_) return;
+    dragEdit_ = false;
+    proc_.endUserEdit();
+}
+
+// ---------------------------------------------------------------------------
+// Undo / redo
+// ---------------------------------------------------------------------------
+void ClipperAudioProcessorEditor::refreshHistoryButtons() {
+    historyVersion_ = proc_.historyVersion();
+    undoChip_.setChipEnabled(proc_.canUndo());
+    redoChip_.setChipEnabled(proc_.canRedo());
+}
+
+void ClipperAudioProcessorEditor::stepHistory(bool forward) {
+    if (draggingCard_ >= 0) return;  // never while a card is in the hand
+    const bool moved = forward ? proc_.redo() : proc_.undo();
+    refreshHistoryButtons();
+    if (!moved) return;
+    // The board may have changed under the cards. Rebuild after this event, as
+    // every board edit does (a chip's own click handler is on the stack).
+    scheduleBoardRefresh();
+    refreshCab();
+    updateEnablement();
+}
+
+bool ClipperAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
+    const auto mods = key.getModifiers();
+    if (key.getKeyCode() != 'Z' && key.getKeyCode() != 'z') return false;
+    if (!mods.isCommandDown() || mods.isAltDown()) return false;
+    stepHistory(mods.isShiftDown());
+    return true;  // ours either way: the host must not also undo this keypress
 }
 
 void ClipperAudioProcessorEditor::updateAutoScroll() {
@@ -1019,7 +1083,12 @@ void ClipperAudioProcessorEditor::resized() {
     trayAdd_.setBounds(kMargin + 202, 18, 146, 36);
     scrollBack_.setBounds(trayAdd_.getRight() + 12, 18, 36, 36);
     scrollForward_.setBounds(scrollBack_.getRight() + 3, 18, 36, 36);
-    buildStamp_.setBounds(r.removeFromBottom(32).removeFromRight(280));
+    {
+        auto bottom = r.removeFromBottom(32);
+        buildStamp_.setBounds(bottom.removeFromRight(280));
+        undoChip_.setBounds(bottom.getX(), bottom.getY() + 3, 64, 26);
+        redoChip_.setBounds(undoChip_.getRight() + 6, bottom.getY() + 3, 64, 26);
+    }
     r.removeFromTop(16);
     auto row = r.withSizeKeepingCentre(r.getWidth(), juce::jmin(670, r.getHeight()));
     cardInput_ = row.removeFromLeft(kInputW);
@@ -1158,7 +1227,8 @@ void ClipperAudioProcessorEditor::paint(juce::Graphics& g) {
     g.setFont(skin::monoFont(11.5f));
     g.drawText(juce::String(cards_.size()) + (cards_.size() == 1 ? " PEDAL" : " PEDALS") +
                "    /    Drag grip to reorder    /    Double-click a knob to reset",
-               kMargin, getHeight() - 32, 620, 32, juce::Justification::centredLeft);
+               redoChip_.getRight() + 14, getHeight() - 32, 560, 32,
+               juce::Justification::centredLeft);
 
     // ---- THE TWO BOUNDARY PATCH CABLES ----------------------------------------
     // Cables between pedals live inside the viewport and scroll with them (see

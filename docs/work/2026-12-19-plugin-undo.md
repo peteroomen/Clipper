@@ -53,12 +53,12 @@ A plug-in-owned undo history built from snapshots, on the message thread only:
 
 ## Steps
 
-- [ ] `RigHistory` with snapshot, record, undo, redo, clear, canUndo/canRedo, 64-step cap
-- [ ] Processor: gesture listener on every parameter; bracket board and cab setters;
+- [x] `RigHistory` with snapshot, record, undo, redo, clear, canUndo/canRedo, 64-step cap
+- [x] Processor: gesture listener on every parameter; bracket board and cab setters;
       clear on `setStateInformation`
-- [ ] Editor: Undo/Redo chips, `keyPressed`, refresh after restore (board rebuild path)
-- [ ] `native/tests/undo_test.cpp` (new ctest)
-- [ ] DEVELOPMENT.md native section, CLAUDE.md Current State, ROADMAP standing-risk line
+- [x] Editor: Undo/Redo chips, `keyPressed`, refresh after restore (board rebuild path)
+- [x] `native/tests/undo_test.cpp` (new ctest)
+- [x] DEVELOPMENT.md §79, CLAUDE.md Current State, ROADMAP standing-risk line
 
 ## How this will be measured
 
@@ -105,3 +105,48 @@ non-gesture changes, drop the clear) and confirm the test fails; record in the P
 5. **Latency changes** from Oversampling: Logic may not re-align until playback stops.
    Consider making oversampling a non-automatable setting, or warn in the UI.
 6. **MIDI-controlled effect** variant (aumf) for footswitch / program change control.
+
+---
+
+## What actually happened
+
+- **Undo applies only what a step changed.** The first build restored the whole
+  "before" snapshot; the automation check caught it rewinding a knob automation had
+  moved after the edit. Steps now carry `from`/`to` and write only the differences.
+- **The buttons moved to the bottom row.** The plan said top bar, but at the 1040 px
+  minimum the standalone's BRIDGE chip leaves no room, and `--check-layout` rejects
+  overlaps. They sit left of the board hints.
+- **The tone bridge's presets are one step each** (`ToneControls::apply` is wrapped),
+  so a bridge change can be undone from the plug-in too.
+- A grip drag is one step however many slots the card travels.
+
+## Measured results
+
+- `clipper_undo`: 39/39 checks pass.
+- Perturbations: record on every value change → 4 red; no clear on session load → 2
+  red; IR load not bracketed → 1 red. All restore green. One dud perturbation (begin+end
+  inside `parameterValueChanged`) records nothing by construction and is reported in §79.
+- Native suite: `clipper_identical_core`, `clipper_chain_edit`, `clipper_cab_state`,
+  `clipper_amp_voice`, `clipper_bridge`, `clipper_undo` 6/6. Layout checks
+  `clipper_editor_layout` and `clipper_standalone_layout` 2/2 (xvfb).
+- No `core/`, worklet or engine change, so goldens, the WASM artifact and the web suites
+  are untouched by construction.
+
+## Files created / modified
+
+- `native/src/RigHistory.{h,cpp}` (new), `native/tests/undo_test.cpp` (new)
+- `native/src/PluginProcessor.{h,cpp}`, `PluginEditor.{h,cpp}`, `ToneControls.cpp`
+- `native/CMakeLists.txt`, `.github/workflows/ci.yml` (build list + ctest filter)
+- `docs/DEVELOPMENT.md` §79, `CLAUDE.md`, `ROADMAP.md`
+
+## Deferred to next session
+
+- **Every manual test step above, in Logic on the Mac.** Nothing here was run in a host.
+- If Command-Z does not reach the plug-in in Logic, the buttons still work; the fix is
+  in how the AU view takes key focus, and needs the Mac to diagnose.
+- Web undo (same standing risk, separate slice).
+- The other Logic items are on the roadmap as M15.2–M15.7 (separate docs PR).
+
+## Status
+
+- [x] Partial — built and tested here; Logic verification outstanding
